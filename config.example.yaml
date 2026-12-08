@@ -1,0 +1,79 @@
+# adlos-drop Beispiel-Konfiguration
+# Kopiere diese Datei per `adlos-drop init` oder passe sie direkt an.
+# Umgebungsvariablen wie ${PAPERLESS_API_TOKEN} werden automatisch aufgelöst.
+
+server:
+  url: "https://pb.adlos.de"
+  bot_name: "Adlos Drop"
+  poll_interval: "3s"
+
+# Optionale lokale Status- & QR-Pairing-Seite (standardmäßig nur lokal gebunden)
+web_ui:
+  enabled: false
+  listen: "127.0.0.1:8787"
+
+security:
+  # Erlaubt erstmaliges Koppeln im Daemon-Modus, solange noch kein Gerät gekoppelt ist.
+  # Danach sind neue Kopplungen nur noch über `adlos-drop pair` möglich.
+  allow_initial_pairing: true
+  # Optional: strikte Allowlist von Adlos Sender-IDs oder Benutzernamen
+  # allowed_senders:
+  #   - "alice"
+  #   - "bob"
+
+# Automatisches Smart-Routing (explizite Präfixe wie #paperless, #obsidian, #folder haben immer Vorrang)
+routing:
+  documents_target: "paperless" # PDFs & Dokument-Fotos (.pdf, .jpg, .png, .heic, ...)
+  text_target: "obsidian"       # Reine Textnachrichten
+  media_target: "folder"        # Sprachnotizen, Audio, sonstige Dateien
+  default_target: "folder"      # Fallback, falls das Wunschziel deaktiviert ist
+  # Optionale benutzerdefinierte Regeln:
+  # rules:
+  #   - extensions: [".mp3", ".m4a", ".ogg", ".opus", ".wav"]
+  #     target: "folder"
+  #   - tag: "beleg"
+  #     target: "paperless"
+
+targets:
+  paperless:
+    enabled: false
+    url: "http://192.168.1.10:8000"
+    api_token: "${PAPERLESS_API_TOKEN}"
+    resolve_tags: true
+    default_tags:
+      - "adlos-drop"
+    # Optional: direkte Zuordnung Tag-Name -> Paperless Tag-ID
+    # tag_map:
+    #   steuer: 4
+    #   rechnung: 7
+    # correspondent_id: 1
+    # document_type_id: 2
+    timeout: "60s"
+
+  folder:
+    enabled: true
+    path: "./drops"
+    organize_by_month: true     # Speichert unter YYYY-MM/YYYY-MM-DD_HHMMSS_<dateiname>
+    save_text_as_file: true
+    text_extension: ".txt"
+    per_user_subfolder: false   # Bei Familien-Setup: eigener Unterordner je Absender
+
+  obsidian:
+    enabled: false
+    vault_path: "/pfad/zum/Obsidian-Vault"
+    mode: "daily"               # "daily" (YYYY-MM-DD.md) oder "inbox" (Inbox.md)
+    daily_folder: "Daily"
+    inbox_file: "Inbox.md"
+    attachments_folder: "attachments"
+    date_format: "2006-01-02"
+    time_format: "15:04"
+    per_user_subfolder: false
+
+# Optionale Mehrbenutzer-Regeln (Schlüssel = Adlos Sender-ID oder Sender-Name)
+# users:
+#   alice:
+#     folder: "alice"
+#     default_tags: ["alice"]
+#   bob:
+#     folder: "bob"
+#     default_target: "folder"

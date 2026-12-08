@@ -1,0 +1,304 @@
+package protocol
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+const (
+	// DefaultRelayURL is the default Adlos PocketBase relay server.
+	DefaultRelayURL = "https://pb.adlos.de"
+
+	// DefaultBotName is the default display name shown in Adlos Messenger.
+	DefaultBotName = "Adlos Drop"
+
+	// ActionAdlosContact is the QR action identifier for pairing a contact.
+	ActionAdlosContact = "adlos_contact"
+
+	// RoomIDLength is the truncated SHA-256 hex length for Adlos room IDs.
+	RoomIDLength = 15
+
+	// RoomKeySize is the required AES-256 key size in bytes.
+	RoomKeySize = 32
+)
+
+// QRPayload is the JSON payload encoded into the Adlos pairing QR code.
+type QRPayload struct {
+	Action string `json:"action"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Server string `json:"server"`
+}
+
+// NewQRPayload constructs a valid Adlos contact QR payload.
+func NewQRPayload(botID, name, server string) QRPayload {
+	if strings.TrimSpace(name) == "" {
+		name = DefaultBotName
+	}
+	if strings.TrimSpace(server) == "" {
+		server = DefaultRelayURL
+	}
+	return QRPayload{
+		Action: ActionAdlosContact,
+		ID:     botID,
+		Name:   name,
+		Server: strings.TrimRight(server, "/"),
+	}
+}
+
+// MarshalJSONString returns the compact JSON string for QR encoding.
+func (p QRPayload) MarshalJSONString() (string, error) {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// HandshakePayload represents the JSON body of an Adlos handshake message.
+type HandshakePayload struct {
+	Type       string `json:"type"`
+	SenderID   string `json:"sender_id"`
+	SenderName string `json:"sender_name"`
+	RoomKey    string `json:"room_key"`
+	ServerURL  string `json:"server_url"`
+}
+
+// ParseHandshake parses and validates a handshake JSON string.
+func ParseHandshake(raw string) (*HandshakePayload, error) {
+	var h HandshakePayload
+	if err := json.Unmarshal([]byte(raw), &h); err != nil {
+		return nil, fmt.Errorf("parse handshake json: %w", err)
+	}
+	if h.Type != "handshake" {
+		return nil, fmt.Errorf("unexpected handshake type: %q", h.Type)
+	}
+	if strings.TrimSpace(h.SenderID) == "" {
+		return nil, errors.New("handshake missing sender_id")
+	}
+	if strings.TrimSpace(h.RoomKey) == "" {
+		return nil, errors.New("handshake missing room_key")
+	}
+	if _, err := DecodeRoomKey(h.RoomKey); err != nil {
+		return nil, fmt.Errorf("invalid handshake room_key: %w", err)
+	}
+	return &h, nil
+}
+
+// GenerateBotID generates a stable random contact identifier for the daemon.
+func GenerateBotID() (string, error) {
+	b := make([]byte, 12)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return "", fmt.Errorf("generate bot id: %w", err)
+	}
+	return "drop_" + hex.EncodeToString(b), nil
+}
+
+// DeriveRoomID derives the canonical 15-character lowercase hex Adlos room ID
+// by lexicographically sorting [idA, idB], joining with "_", and taking the
+// first 15 hex characters of SHA-256.
+func DeriveRoomID(idA, idB string) string {
+	return deriveRoomIDWithSep(idA, idB, "_")
+}
+
+// DeriveRoomIDAlt derives the alternative 15-character lowercase hex Adlos room ID
+// using "__" as separator.
+func DeriveRoomIDAlt(idA, idB string) string {
+	return deriveRoomIDWithSep(idA, idB, "__")
+}
+
+func deriveRoomIDWithSep(idA, idB, sep string) string {
+	a, b := idA, idB
+	if a > b {
+		a, b = b, a
+	}
+	sum := sha256.Sum256([]byte(a + sep + b))
+	return hex.EncodeToString(sum[:])[:RoomIDLength]
+}
+
+// MatchesRoom checks whether roomID matches either DeriveRoomID or DeriveRoomIDAlt.
+func MatchesRoom(roomID, idA, idB string) bool {
+	return roomID == DeriveRoomID(idA, idB) || roomID == DeriveRoomIDAlt(idA, idB)
+}
+
+// DecodeRoomKey decodes a 32-byte Base64Url-encoded room key (padded or unpadded).
+func DecodeRoomKey(encoded string) ([]byte, error) {
+	s := strings.TrimSpace(encoded)
+	if s == "" {
+		return nil, errors.New("empty room key")
+	}
+	// Strip optional '=' padding so RawURLEncoding accepts both padded and unpadded Base64Url.
+	trimmed := strings.TrimRight(s, "=")
+	key, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		// Fallback for standard base64 if a client ever emits '+' or '/'.
+		key, err = base64.RawStdEncoding.DecodeString(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("decode room key: %w", err)
+		}
+	}
+	if len(key) != RoomKeySize {
+		return nil, fmt.Errorf("invalid room key length: got %d bytes, want %d", len(key), RoomKeySize)
+	}
+	return key, nil
+}
+
+// EncodeRoomKey encodes a 32-byte room key using Base64Url (unpadded).
+func EncodeRoomKey(key []byte) (string, error) {
+	if len(key) != RoomKeySize {
+		return "", fmt.Errorf("invalid room key length: got %d bytes, want %d", len(key), RoomKeySize)
+	}
+	return base64.RawURLEncoding.EncodeToString(key), nil
+}
+
+// EncryptText encrypts UTF-8 text with AES-256-CBC (PKCS7 padding) and a random
+// 16-byte IV, formatted as "<iv_base64>:<ciphertext_base64>".
+func EncryptText(plaintext string, roomKey []byte) (string, error) {
+	if len(roomKey) != RoomKeySize {
+		return "", fmt.Errorf("invalid room key length: %d", len(roomKey))
+	}
+	iv := make([]byte, aes.BlockSize)
+	if _, err := io.ReadFull(rand.Reader, iv); err != nil {
+		return "", fmt.Errorf("generate iv: %w", err)
+	}
+	ct, err := encryptCBC([]byte(plaintext), roomKey, iv)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(iv) + ":" + base64.StdEncoding.EncodeToString(ct), nil
+}
+
+// DecryptText decrypts an Adlos encrypted text payload formatted as
+// "<iv_base64>:<ciphertext_base64>".
+func DecryptText(encoded string, roomKey []byte) (string, error) {
+	if len(roomKey) != RoomKeySize {
+		return "", fmt.Errorf("invalid room key length: %d", len(roomKey))
+	}
+	parts := strings.Split(strings.TrimSpace(encoded), ":")
+	if len(parts) != 2 {
+		return "", errors.New("invalid encrypted text format: expected <iv_base64>:<ciphertext_base64>")
+	}
+	iv, err := decodeFlexibleBase64(parts[0])
+	if err != nil {
+		return "", fmt.Errorf("decode iv: %w", err)
+	}
+	if len(iv) != aes.BlockSize {
+		return "", fmt.Errorf("invalid iv length: got %d, want %d", len(iv), aes.BlockSize)
+	}
+	ct, err := decodeFlexibleBase64(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("decode ciphertext: %w", err)
+	}
+	pt, err := decryptCBC(ct, roomKey, iv)
+	if err != nil {
+		return "", err
+	}
+	return string(pt), nil
+}
+
+// EncryptBytes encrypts binary file/media content with AES-256-CBC (PKCS7 padding),
+// prefixing the random 16-byte IV directly before the ciphertext.
+func EncryptBytes(plaintext []byte, roomKey []byte) ([]byte, error) {
+	if len(roomKey) != RoomKeySize {
+		return nil, fmt.Errorf("invalid room key length: %d", len(roomKey))
+	}
+	iv := make([]byte, aes.BlockSize)
+	if _, err := io.ReadFull(rand.Reader, iv); err != nil {
+		return nil, fmt.Errorf("generate iv: %w", err)
+	}
+	ct, err := encryptCBC(plaintext, roomKey, iv)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(iv)+len(ct))
+	out = append(out, iv...)
+	out = append(out, ct...)
+	return out, nil
+}
+
+// DecryptBytes decrypts binary file/media content where the first 16 bytes are the IV
+// and the remaining bytes are AES-256-CBC (PKCS7 padded) ciphertext.
+func DecryptBytes(data []byte, roomKey []byte) ([]byte, error) {
+	if len(roomKey) != RoomKeySize {
+		return nil, fmt.Errorf("invalid room key length: %d", len(roomKey))
+	}
+	if len(data) < aes.BlockSize*2 {
+		return nil, fmt.Errorf("encrypted payload too short: %d bytes", len(data))
+	}
+	iv := data[:aes.BlockSize]
+	ct := data[aes.BlockSize:]
+	return decryptCBC(ct, roomKey, iv)
+}
+
+func encryptCBC(plaintext, key, iv []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("new aes cipher: %w", err)
+	}
+	padded := pkcs7Pad(plaintext, aes.BlockSize)
+	ct := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+	return ct, nil
+}
+
+func decryptCBC(ciphertext, key, iv []byte) ([]byte, error) {
+	if len(ciphertext) == 0 || len(ciphertext)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("invalid ciphertext length: %d", len(ciphertext))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("new aes cipher: %w", err)
+	}
+	pt := make([]byte, len(ciphertext))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(pt, ciphertext)
+	return pkcs7Unpad(pt, aes.BlockSize)
+}
+
+func pkcs7Pad(data []byte, blockSize int) []byte {
+	padLen := blockSize - (len(data) % blockSize)
+	out := make([]byte, len(data)+padLen)
+	copy(out, data)
+	for i := len(data); i < len(out); i++ {
+		out[i] = byte(padLen)
+	}
+	return out
+}
+
+func pkcs7Unpad(data []byte, blockSize int) ([]byte, error) {
+	if len(data) == 0 || len(data)%blockSize != 0 {
+		return nil, errors.New("invalid padded data length")
+	}
+	padLen := int(data[len(data)-1])
+	if padLen == 0 || padLen > blockSize || padLen > len(data) {
+		return nil, errors.New("invalid pkcs7 padding")
+	}
+	// Verify all padding bytes without early exit.
+	var diff byte
+	for i := len(data) - padLen; i < len(data); i++ {
+		diff |= data[i] ^ byte(padLen)
+	}
+	if diff != 0 {
+		return nil, errors.New("invalid pkcs7 padding")
+	}
+	return data[:len(data)-padLen], nil
+}
+
+func decodeFlexibleBase64(s string) ([]byte, error) {
+	s = strings.TrimSpace(s)
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(s, "=")); err == nil {
+		return b, nil
+	}
+	return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+}

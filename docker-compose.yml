@@ -1,0 +1,17 @@
+services:
+  adlos-drop:
+    build: .
+    image: ghcr.io/gatzo23/adlos-drop:latest
+    container_name: adlos-drop
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Berlin
+      PAPERLESS_API_TOKEN: "${PAPERLESS_API_TOKEN:-}"
+    volumes:
+      - ./config:/config
+      - ./drops:/drops
+      - ./obsidian-vault:/obsidian
+    # Optional: lokale Status-/QR-Seite nur auf localhost erreichbar machen
+    ports:
+      - "127.0.0.1:8787:8787"
+    command: ["run", "--config", "/config/config.yaml"]

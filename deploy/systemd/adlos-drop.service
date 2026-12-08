@@ -1,0 +1,15 @@
+[Unit]
+Description=Adlos Drop - E2EE Empfangs-Daemon fuer den Adlos Messenger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/adlos-drop run --config %h/.config/adlos-drop/config.yaml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
