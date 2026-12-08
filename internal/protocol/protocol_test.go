@@ -47,7 +47,7 @@ func TestDeriveRoomID(t *testing.T) {
 }
 
 func TestQRPayload(t *testing.T) {
-	p := NewQRPayload("drop_123", "Adlos Drop", "https://pb.adlos.de/")
+	p := NewQRPayload("drop_123", "Adlos Drop", "https://your-pocketbase.example.com/")
 	raw, err := p.MarshalJSONString()
 	if err != nil {
 		t.Fatalf("MarshalJSONString: %v", err)
@@ -65,8 +65,8 @@ func TestQRPayload(t *testing.T) {
 	if parsed["name"] != "Adlos Drop" {
 		t.Errorf("name = %q, want Adlos Drop", parsed["name"])
 	}
-	if parsed["server"] != "https://pb.adlos.de" {
-		t.Errorf("server = %q, want https://pb.adlos.de", parsed["server"])
+	if parsed["server"] != "https://your-pocketbase.example.com" {
+		t.Errorf("server = %q, want https://your-pocketbase.example.com", parsed["server"])
 	}
 }
 
@@ -189,7 +189,7 @@ func TestParseHandshake(t *testing.T) {
 	_, _ = rand.Read(key)
 	keyB64, _ := EncodeRoomKey(key)
 
-	valid := `{"type":"handshake","sender_id":"u123","sender_name":"Alice","room_key":"` + keyB64 + `","server_url":"https://pb.adlos.de"}`
+	valid := `{"type":"handshake","sender_id":"u123","sender_name":"Alice","room_key":"` + keyB64 + `","server_url":"https://your-pocketbase.example.com"}`
 	hs, err := ParseHandshake(valid)
 	if err != nil {
 		t.Fatalf("ParseHandshake valid: %v", err)

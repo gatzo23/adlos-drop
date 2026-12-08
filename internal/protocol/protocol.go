@@ -16,7 +16,7 @@ import (
 
 const (
 	// DefaultRelayURL is the default Adlos PocketBase relay server.
-	DefaultRelayURL = "https://pb.adlos.de"
+	DefaultRelayURL = "https://your-pocketbase.example.com"
 
 	// DefaultBotName is the default display name shown in Adlos Messenger.
 	DefaultBotName = "Adlos Drop"

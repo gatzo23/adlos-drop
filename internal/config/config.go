@@ -349,7 +349,7 @@ const ExampleYAML = `# adlos-drop Konfiguration
 # Umgebungsvariablen wie ${PAPERLESS_API_TOKEN} werden automatisch aufgelöst.
 
 server:
-  url: "https://pb.adlos.de"
+  url: "https://your-pocketbase.example.com"
   bot_name: "Adlos Drop"
   poll_interval: "3s"
 

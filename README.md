@@ -9,7 +9,7 @@ Sende Fotos, Belege, PDFs, Sprachnotizen, beliebige Dateien oder schnelle Gedank
 ## Was kann adlos-drop?
 
 - **Echte Ende-zu-Ende-Verschlüsselung (AES-256-CBC, PKCS7):** Alle Texte und Dateien werden erst lokal bei dir entschlüsselt und nach erfolgreicher Ablage sofort wieder vom Relay gelöscht.
-- **Kein Port-Forwarding & kein VPN nötig:** `adlos-drop` baut ausschließlich ausgehende HTTPS-Verbindungen zum Adlos-Relay (`https://pb.adlos.de`) auf.
+- **Kein Port-Forwarding & kein VPN nötig:** `adlos-drop` baut ausschließlich ausgehende HTTPS-Verbindungen zum Adlos-Relay (deine PocketBase-Instanz) auf.
 - **Drei modulare Ziele (einzeln oder gleichzeitig nutzbar):**
   - **Paperless-ngx:** Lädt Fotos/PDFs inkl. Titel & `#tags` direkt an `/api/documents/post_document/` hoch und antwortet im Chat mit der Task-ID.
   - **Lokaler Ordner / NAS-Drop:** Speichert Dateien sauber sortiert (`YYYY-MM/YYYY-MM-DD_HHMMSS_<dateiname>`) – ideal für Synology/TrueNAS, Nextcloud, Immich oder deinen Desktop.
