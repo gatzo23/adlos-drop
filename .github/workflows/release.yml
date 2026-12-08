@@ -1,0 +1,77 @@
+name: Build & Release adlos-drop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Cross-Platform Go Binaries
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run tests
+        run: go test -race ./...
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ github.event.inputs.tag_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build binaries
+        env:
+          ADLOS_RELAY_URL: ${{ secrets.ADLOS_RELAY_URL }}
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w"
+          if [ -n "$ADLOS_RELAY_URL" ]; then
+            LDFLAGS="$LDFLAGS -X github.com/gatzo23/adlos-drop/internal/protocol.DefaultRelayURL=$ADLOS_RELAY_URL"
+          fi
+
+          for target in \
+            "linux amd64" \
+            "linux arm64" \
+            "darwin arm64" \
+            "darwin amd64" \
+            "windows amd64" \
+            "windows arm64"; do
+            set -- $target
+            OS=$1
+            ARCH=$2
+            EXT=""
+            [ "$OS" = "windows" ] && EXT=".exe"
+            OUT="dist/adlos-drop_${TAG}_${OS}_${ARCH}${EXT}"
+            echo "Building $OUT ..."
+            CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -trimpath -ldflags "$LDFLAGS" -o "$OUT" ./cmd/adlos-drop
+          done
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: adlos-drop ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          files: dist/*

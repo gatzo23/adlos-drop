@@ -14,10 +14,11 @@ import (
 	"strings"
 )
 
-const (
-	// DefaultRelayURL is the default Adlos PocketBase relay server.
-	DefaultRelayURL = "https://your-pocketbase.example.com"
+// DefaultRelayURL is the default Adlos PocketBase relay server.
+// Can be overridden at build time via -ldflags "-X github.com/gatzo23/adlos-drop/internal/protocol.DefaultRelayURL=...".
+var DefaultRelayURL = "https://your-pocketbase.example.com"
 
+const (
 	// DefaultBotName is the default display name shown in Adlos Messenger.
 	DefaultBotName = "Adlos Drop"
 
