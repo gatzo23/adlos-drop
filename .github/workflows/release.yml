@@ -46,7 +46,7 @@ jobs:
           TAG: ${{ steps.tag.outputs.name }}
         run: |
           mkdir -p dist
-          LDFLAGS="-s -w"
+          LDFLAGS="-s -w -X main.Version=${TAG} -X github.com/gatzo23/adlos-drop/internal/updater.CurrentVersion=${TAG}"
           if [ -n "$ADLOS_RELAY_URL" ]; then
             LDFLAGS="$LDFLAGS -X github.com/gatzo23/adlos-drop/internal/protocol.DefaultRelayURL=$ADLOS_RELAY_URL"
           fi

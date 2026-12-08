@@ -14,6 +14,7 @@ import (
 	"github.com/gatzo23/adlos-drop/internal/router"
 	"github.com/gatzo23/adlos-drop/internal/state"
 	"github.com/gatzo23/adlos-drop/internal/target"
+	"github.com/gatzo23/adlos-drop/internal/updater"
 	"github.com/gatzo23/adlos-drop/internal/webui"
 )
 
@@ -393,6 +394,7 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 			"• `/help` – Diese Hilfe",
 			"• `/targets` – Aktive Ziele & Routing-Regeln",
 			"• `/status` – Verbindung zu Paperless, Ordnern & Vault testen",
+			"• `/update` – Auf neue `adlos-drop`-Version auf GitHub prüfen",
 			"• `/recent` – Letzte 5 verarbeitete Drops anzeigen",
 		}, "\n")
 
@@ -432,7 +434,18 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 				lines = append(lines, fmt.Sprintf("• ✅ %s: bereit", name))
 			}
 		}
+		lines = append(lines, updater.FormatStatusLine(ctx))
 		return strings.Join(lines, "\n")
+
+	case "/update":
+		r := updater.CheckLatest(ctx)
+		if r.UpdateAvailable {
+			return fmt.Sprintf("⬆️ *Neues adlos-drop Update verfügbar:* `%s` (installiert: `%s`)\n• Download: %s\n• Docker: `docker compose pull && docker compose up -d`", r.Latest, r.Current, r.URL)
+		}
+		if r.UpToDate {
+			return fmt.Sprintf("✅ *adlos-drop `%s` ist aktuell* (neuestes Release: `%s`).", r.Current, r.Latest)
+		}
+		return fmt.Sprintf("ℹ️ Installierte Version: `%s`. Releases: %s", r.Current, r.URL)
 
 	case "/recent":
 		drops := d.store.RecentDrops(5)
