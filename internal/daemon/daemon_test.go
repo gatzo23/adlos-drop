@@ -151,6 +151,7 @@ func TestDaemonHandshakeDropAndCommands(t *testing.T) {
 	roomKeyB64, _ := protocol.EncodeRoomKey(roomKey)
 
 	aliceRoom := protocol.DeriveRoomID("alice_id", store.BotID())
+	aliceRoomAlt := protocol.DeriveRoomIDAlt("alice_id", store.BotID())
 	hsAlice, _ := json.Marshal(protocol.HandshakePayload{
 		Type:       "handshake",
 		SenderID:   "alice_id",
@@ -161,6 +162,14 @@ func TestDaemonHandshakeDropAndCommands(t *testing.T) {
 	mockPB.addRecord(relay.Record{
 		ID:     "hs_alice",
 		Room:   aliceRoom,
+		Sender: "Alice",
+		Type:   "handshake",
+		Text:   string(hsAlice),
+	}, nil)
+	// Adlos Messenger may send a second handshake to the alt ("__") room ID.
+	mockPB.addRecord(relay.Record{
+		ID:     "hs_alice_alt",
+		Room:   aliceRoomAlt,
 		Sender: "Alice",
 		Type:   "handshake",
 		Text:   string(hsAlice),

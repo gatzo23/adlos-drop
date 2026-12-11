@@ -181,8 +181,12 @@
     <!-- TAB 2: SETUP WIZARD -->
     <section id="tab-setup" class="panel">
       <div class="card">
-        <h2>Plattformen auswählen & verbinden (1 bis n)</h2>
-        <p class="muted">Hake alle Plattformen an, die du nutzen möchtest, gib die Zugangsdaten ein und teste die Verbindung direkt.</p>
+        <div class="platform-header" style="margin-bottom:0.5rem;">
+          <h2>Plattformen auswählen & verbinden (1 bis n)</h2>
+          <button type="button" class="btn btn-primary" onclick="saveConfig()">💾 Speichern & aktivieren</button>
+        </div>
+        <div id="save-result-top" class="alert hidden" style="margin-top:0;margin-bottom:0.75rem;"></div>
+        <p class="muted">Hake alle Plattformen an, die du nutzen möchtest, gib die Zugangsdaten ein, teste die Verbindung und klicke auf „Speichern & aktivieren“.</p>
 
         <!-- LOKAL / FOLDER -->
         <div class="platform-card">
@@ -545,7 +549,7 @@
       });
       const data = await res.json();
       if (data.ok) {
-        showAlert(box, true, '✅ ' + data.message);
+        showAlert(box, true, '✅ ' + data.message + ' Jetzt oben/unten auf „Speichern & aktivieren“ klicken.');
       } else {
         showAlert(box, false, '❌ ' + (data.error || 'Fehlgeschlagen'));
       }
@@ -553,6 +557,7 @@
 
     async function saveConfig() {
       const box = document.getElementById('save-result');
+      const boxTop = document.getElementById('save-result-top');
       const res = await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -561,12 +566,14 @@
       const data = await res.json();
       if (data.ok) {
         showAlert(box, true, '✅ ' + data.message);
+        if (boxTop) showAlert(boxTop, true, '✅ ' + data.message);
         const qrImg = document.querySelector('#tab-pair img');
         if (qrImg) qrImg.src = '/qr.png?t=' + Date.now();
         await loadConfig();
         await loadStatus();
       } else {
         showAlert(box, false, '❌ ' + (data.error || 'Speichern fehlgeschlagen'));
+        if (boxTop) showAlert(boxTop, false, '❌ ' + (data.error || 'Speichern fehlgeschlagen'));
       }
     }
 

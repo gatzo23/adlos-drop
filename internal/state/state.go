@@ -120,31 +120,52 @@ func (s *Store) Peers() []Peer {
 	return out
 }
 
-// RoomIDs returns all room IDs for currently paired peers.
+// RoomIDs returns all room IDs (both canonical "_" and alt "__") for currently paired peers.
 func (s *Store) RoomIDs() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	seen := make(map[string]struct{}, len(s.data.Peers))
-	out := make([]string, 0, len(s.data.Peers))
+	seen := make(map[string]struct{}, len(s.data.Peers)*2)
+	out := make([]string, 0, len(s.data.Peers)*2)
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
 	for _, p := range s.data.Peers {
-		if _, ok := seen[p.RoomID]; !ok {
-			seen[p.RoomID] = struct{}{}
-			out = append(out, p.RoomID)
+		add(p.RoomID)
+		if p.SenderID != "" && s.data.BotID != "" {
+			add(protocol.DeriveRoomID(p.SenderID, s.data.BotID))
+			add(protocol.DeriveRoomIDAlt(p.SenderID, s.data.BotID))
 		}
 	}
 	return out
 }
 
-// PeerByRoom looks up a paired peer by room ID.
+// PeerByRoom looks up a paired peer by room ID (matching canonical "_" or alt "__").
 func (s *Store) PeerByRoom(roomID string) (Peer, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, p := range s.data.Peers {
-		if p.RoomID == roomID {
+		if p.RoomID == roomID || (p.SenderID != "" && s.data.BotID != "" && protocol.MatchesRoom(roomID, p.SenderID, s.data.BotID)) {
 			return *p, true
 		}
 	}
 	return Peer{}, false
+}
+
+// PeerBySender looks up a paired peer by sender ID.
+func (s *Store) PeerBySender(senderID string) (Peer, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.data.Peers[senderID]
+	if !ok {
+		return Peer{}, false
+	}
+	return *p, true
 }
 
 // UpsertPeer saves or updates a paired peer and persists state atomically.

@@ -326,10 +326,14 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 			continue
 		}
 
+		canonicalRoom := protocol.DeriveRoomID(hs.SenderID, botID)
+		existing, alreadyPaired := d.store.PeerBySender(hs.SenderID)
+		isDuplicateAltHandshake := alreadyPaired && existing.RoomKey == hs.RoomKey
+
 		peer := state.Peer{
 			SenderID:   hs.SenderID,
 			SenderName: senderName,
-			RoomID:     rec.Room,
+			RoomID:     canonicalRoom,
 			RoomKey:    hs.RoomKey,
 			PairedAt:   time.Now().UTC(),
 		}
@@ -338,21 +342,22 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 			continue
 		}
 
-		confirmMsg := fmt.Sprintf(
-			"✅ Gekoppelt mit %s!\nAktive Ziele: %s\nSende Dateien, Fotos, Sprachnotizen oder Text. Tippe /help für Befehle.",
-			cfg.Server.BotName,
-			strings.Join(d.ActiveTargetNames(), ", "),
-		)
-		if err := d.sendEncryptedReply(ctx, peer, confirmMsg); err != nil {
-			d.logger.Printf("Bestätigung an %s fehlgeschlagen: %v", peer.SenderName, err)
+		if !isDuplicateAltHandshake {
+			confirmMsg := fmt.Sprintf(
+				"✅ Gekoppelt mit %s!\nAktive Ziele: %s\nSende Dateien, Fotos, Sprachnotizen oder Text. Tippe /help für Befehle.",
+				cfg.Server.BotName,
+				strings.Join(d.ActiveTargetNames(), ", "),
+			)
+			if err := d.sendEncryptedReply(ctx, peer, rec.Room, confirmMsg); err != nil {
+				d.logger.Printf("Bestätigung an %s fehlgeschlagen: %v", peer.SenderName, err)
+			}
+			d.logger.Printf("Neuer Kontakt gekoppelt: %s (ID: %s, Room: %s)", peer.SenderName, peer.SenderID, peer.RoomID)
+			paired = append(paired, peer)
 		}
 
 		if err := d.currentRelay().DeleteMessage(ctx, rec.ID); err != nil {
 			d.logger.Printf("Handshake-Record %s konnte nicht vom Relay gelöscht werden: %v", rec.ID, err)
 		}
-
-		d.logger.Printf("Neuer Kontakt gekoppelt: %s (ID: %s, Room: %s)", peer.SenderName, peer.SenderID, peer.RoomID)
-		paired = append(paired, peer)
 	}
 	return paired, nil
 }
@@ -425,7 +430,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 		fileData, err = protocol.DecryptBytes(encBytes, roomKey)
 		if err != nil {
 			d.logger.Printf("Entschlüsselung Anhang (Record %s) fehlgeschlagen: %v", rec.ID, err)
-			_ = d.sendEncryptedReply(ctx, peer, "❌ Anhang konnte nicht entschlüsselt werden.")
+			_ = d.sendEncryptedReply(ctx, peer, rec.Room, "❌ Anhang konnte nicht entschlüsselt werden.")
 			return
 		}
 	}
@@ -444,14 +449,14 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	userCfg, _ := cfg.UserFor(peer.SenderID, peer.SenderName)
 	dec, routeErr := rt.Route(decryptedText, rec.File, userCfg.DefaultTarget)
 	if routeErr != nil {
-		_ = d.sendEncryptedReply(ctx, peer, "⚠️ "+routeErr.Error())
+		_ = d.sendEncryptedReply(ctx, peer, rec.Room, "⚠️ "+routeErr.Error())
 		_ = d.currentRelay().DeleteMessage(ctx, rec.ID)
 		return
 	}
 
 	if dec.Command != "" {
 		reply := d.handleCommand(ctx, dec.Command)
-		if err := d.sendEncryptedReply(ctx, peer, reply); err != nil {
+		if err := d.sendEncryptedReply(ctx, peer, rec.Room, reply); err != nil {
 			d.logger.Printf("Antwort auf %s fehlgeschlagen: %v", dec.Command, err)
 		}
 		_ = d.currentRelay().DeleteMessage(ctx, rec.ID)
@@ -508,7 +513,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	}
 
 	if len(replies) > 0 {
-		if err := d.sendEncryptedReply(ctx, peer, strings.Join(replies, "\n")); err != nil {
+		if err := d.sendEncryptedReply(ctx, peer, rec.Room, strings.Join(replies, "\n")); err != nil {
 			d.logger.Printf("Antwort senden fehlgeschlagen: %v", err)
 		}
 	}
@@ -614,7 +619,10 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 	}
 }
 
-func (d *Daemon) sendEncryptedReply(ctx context.Context, peer state.Peer, plaintext string) error {
+func (d *Daemon) sendEncryptedReply(ctx context.Context, peer state.Peer, roomID, plaintext string) error {
+	if roomID == "" {
+		roomID = peer.RoomID
+	}
 	roomKey, err := protocol.DecodeRoomKey(peer.RoomKey)
 	if err != nil {
 		return err
@@ -624,7 +632,7 @@ func (d *Daemon) sendEncryptedReply(ctx context.Context, peer state.Peer, plaint
 		return err
 	}
 	rec, err := d.currentRelay().CreateMessage(ctx, relay.CreateMessageRequest{
-		Room:   peer.RoomID,
+		Room:   roomID,
 		Sender: d.Config().Server.BotName,
 		Type:   "text",
 		Text:   encrypted,
