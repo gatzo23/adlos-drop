@@ -7,10 +7,13 @@
 *.out
 *.test
 
-# Local config & state (contain secrets/keys)
+# Local config, runtime mounts & state (contain secrets/keys)
 config.yaml
 state.json
 *.key
+/config/
+/drops/
+/obsidian-vault/
 
 # IDE & OS
 .DS_Store

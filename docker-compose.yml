@@ -12,7 +12,6 @@ services:
       - ./config:/config
       - ./drops:/drops
       - ./obsidian-vault:/obsidian
-    # Setup-Wizard, Upload-UI & QR-Code (bei Bedarf für LAN z. B. "8787:8787")
     ports:
-      - "127.0.0.1:8787:8787"
+      - "${ADLOS_DROP_PORT:-8788}:8787"
     command: ["run", "--config", "/config/config.yaml", "--web", "--listen", "0.0.0.0:8787"]
