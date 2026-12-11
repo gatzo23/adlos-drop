@@ -87,7 +87,7 @@ func (d *Daemon) Config() *config.Config {
 	return &cp
 }
 
-// ApplyConfig hot-reloads configuration, target backends, and routing rules without restart.
+// ApplyConfig hot-reloads configuration, target backends, relay URL, and routing rules without restart.
 func (d *Daemon) ApplyConfig(newCfg *config.Config) {
 	backends := buildBackends(newCfg)
 	enabled := make(map[string]bool, len(backends))
@@ -95,14 +95,25 @@ func (d *Daemon) ApplyConfig(newCfg *config.Config) {
 		enabled[name] = b != nil && b.Enabled()
 	}
 	newRouter := router.New(newCfg.Routing, enabled)
+	newRelayURL := newCfg.EffectiveRelayURL()
 
 	d.mu.Lock()
 	d.cfg = newCfg
 	d.backends = backends
 	d.router = newRouter
+	if d.relay != nil && !strings.EqualFold(d.relay.BaseURL(), newRelayURL) {
+		d.relay = relay.NewClient(newRelayURL)
+	}
 	d.mu.Unlock()
 
-	d.logger.Printf("Konfiguration aktualisiert. Aktive Ziele: %s", strings.Join(d.ActiveTargetNames(), ", "))
+	d.logger.Printf("Konfiguration aktualisiert (Relay: %s, Aktive Ziele: %s)",
+		protocol.DisplayRelayURL(newRelayURL), strings.Join(d.ActiveTargetNames(), ", "))
+}
+
+func (d *Daemon) currentRelay() RelayAPI {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.relay
 }
 
 // TestTarget runs a live connectivity/writability check for a single candidate target config.
@@ -193,7 +204,7 @@ func (d *Daemon) DeliverDirect(ctx context.Context, targetNames []string, item t
 // QRPayload returns the Adlos contact QR payload for this daemon instance.
 func (d *Daemon) QRPayload() protocol.QRPayload {
 	cfg := d.Config()
-	return protocol.NewQRPayload(d.store.BotID(), cfg.Server.BotName, cfg.Server.URL)
+	return protocol.NewQRPayload(d.store.BotID(), cfg.Server.BotName, cfg.EffectiveRelayURL())
 }
 
 // ActiveTargetNames returns the sorted list of enabled target names.
@@ -216,7 +227,7 @@ func (d *Daemon) StatusSnapshot(pairingActive bool) webui.StatusSnapshot {
 	return webui.StatusSnapshot{
 		BotName:       cfg.Server.BotName,
 		BotID:         d.store.BotID(),
-		RelayURL:      cfg.Server.URL,
+		RelayURL:      protocol.DisplayRelayURL(cfg.EffectiveRelayURL()),
 		PairingActive: pairingActive,
 		PeerCount:     d.store.PeerCount(),
 		ActiveTargets: d.ActiveTargetNames(),
@@ -233,7 +244,7 @@ func (d *Daemon) Pair(ctx context.Context) (*state.Peer, error) {
 	for {
 		peers, err := d.PollHandshakes(ctx, true)
 		if err != nil {
-			d.logger.Printf("Handshake-Abfrage fehlgeschlagen: %v", err)
+			d.logger.Printf("Handshake-Abfrage fehlgeschlagen: %s", protocol.RedactRelayError(err))
 		} else if len(peers) > 0 {
 			return &peers[0], nil
 		}
@@ -253,7 +264,7 @@ func (d *Daemon) Run(ctx context.Context, allowPairFlag bool) error {
 	defer ticker.Stop()
 
 	d.logger.Printf("adlos-drop gestartet (Bot-ID: %s, Relay: %s, Ziele: %s)",
-		d.store.BotID(), cfg.Server.URL, strings.Join(d.ActiveTargetNames(), ", "))
+		d.store.BotID(), protocol.DisplayRelayURL(cfg.EffectiveRelayURL()), strings.Join(d.ActiveTargetNames(), ", "))
 
 	for {
 		d.Tick(ctx, allowPairFlag)
@@ -273,11 +284,11 @@ func (d *Daemon) Tick(ctx context.Context, allowPairFlag bool) {
 	allowPairing := allowPairFlag || (cfg.Security.AllowInitialPairing && d.store.PeerCount() == 0)
 	if allowPairing {
 		if _, err := d.PollHandshakes(ctx, true); err != nil {
-			d.logger.Printf("Handshake-Fehler: %v", err)
+			d.logger.Printf("Handshake-Fehler: %s", protocol.RedactRelayError(err))
 		}
 	}
 	if err := d.PollMessages(ctx); err != nil {
-		d.logger.Printf("Nachrichten-Abruf fehlgeschlagen: %v", err)
+		d.logger.Printf("Nachrichten-Abruf fehlgeschlagen: %s", protocol.RedactRelayError(err))
 	}
 }
 
@@ -286,7 +297,7 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 	if !allowPairing {
 		return nil, nil
 	}
-	records, err := d.relay.ListHandshakes(ctx)
+	records, err := d.currentRelay().ListHandshakes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +347,7 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 			d.logger.Printf("Bestätigung an %s fehlgeschlagen: %v", peer.SenderName, err)
 		}
 
-		if err := d.relay.DeleteMessage(ctx, rec.ID); err != nil {
+		if err := d.currentRelay().DeleteMessage(ctx, rec.ID); err != nil {
 			d.logger.Printf("Handshake-Record %s konnte nicht vom Relay gelöscht werden: %v", rec.ID, err)
 		}
 
@@ -352,7 +363,7 @@ func (d *Daemon) PollMessages(ctx context.Context) error {
 	if len(roomIDs) == 0 {
 		return nil
 	}
-	records, err := d.relay.ListRoomMessages(ctx, roomIDs)
+	records, err := d.currentRelay().ListRoomMessages(ctx, roomIDs)
 	if err != nil {
 		return err
 	}
@@ -406,7 +417,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 
 	var fileData []byte
 	if strings.TrimSpace(rec.File) != "" {
-		encBytes, dlErr := d.relay.DownloadFile(ctx, rec.ID, rec.File)
+		encBytes, dlErr := d.currentRelay().DownloadFile(ctx, rec.ID, rec.File)
 		if dlErr != nil {
 			d.logger.Printf("Download Anhang (Record %s) fehlgeschlagen: %v", rec.ID, dlErr)
 			return
@@ -420,7 +431,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	}
 
 	if decryptedText == "" && len(fileData) == 0 {
-		_ = d.relay.DeleteMessage(ctx, rec.ID)
+		_ = d.currentRelay().DeleteMessage(ctx, rec.ID)
 		return
 	}
 
@@ -434,7 +445,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	dec, routeErr := rt.Route(decryptedText, rec.File, userCfg.DefaultTarget)
 	if routeErr != nil {
 		_ = d.sendEncryptedReply(ctx, peer, "⚠️ "+routeErr.Error())
-		_ = d.relay.DeleteMessage(ctx, rec.ID)
+		_ = d.currentRelay().DeleteMessage(ctx, rec.ID)
 		return
 	}
 
@@ -443,7 +454,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 		if err := d.sendEncryptedReply(ctx, peer, reply); err != nil {
 			d.logger.Printf("Antwort auf %s fehlgeschlagen: %v", dec.Command, err)
 		}
-		_ = d.relay.DeleteMessage(ctx, rec.ID)
+		_ = d.currentRelay().DeleteMessage(ctx, rec.ID)
 		return
 	}
 
@@ -503,7 +514,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	}
 
 	if allSucceeded {
-		if err := d.relay.DeleteMessage(ctx, rec.ID); err != nil {
+		if err := d.currentRelay().DeleteMessage(ctx, rec.ID); err != nil {
 			d.logger.Printf("Record %s konnte nicht vom Relay gelöscht werden: %v", rec.ID, err)
 		}
 	}
@@ -550,10 +561,11 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 		var lines []string
 		lines = append(lines, fmt.Sprintf("🩺 *Adlos Drop Status* (Uptime: %s, Gekoppelte Geräte: %d)",
 			time.Since(d.startedAt).Round(time.Second), d.store.PeerCount()))
-		if err := d.relay.HealthCheck(ctx); err != nil {
-			lines = append(lines, fmt.Sprintf("• ❌ Relay (%s): %v", cfg.Server.URL, err))
+		relayLabel := protocol.DisplayRelayURL(cfg.EffectiveRelayURL())
+		if err := d.currentRelay().HealthCheck(ctx); err != nil {
+			lines = append(lines, fmt.Sprintf("• ❌ Relay (%s): %s", relayLabel, protocol.RedactRelayError(err)))
 		} else {
-			lines = append(lines, fmt.Sprintf("• ✅ Relay (%s): erreichbar", cfg.Server.URL))
+			lines = append(lines, fmt.Sprintf("• ✅ Relay (%s): erreichbar", relayLabel))
 		}
 		for _, name := range allTargetOrder {
 			b := backends[name]
@@ -611,7 +623,7 @@ func (d *Daemon) sendEncryptedReply(ctx context.Context, peer state.Peer, plaint
 	if err != nil {
 		return err
 	}
-	rec, err := d.relay.CreateMessage(ctx, relay.CreateMessageRequest{
+	rec, err := d.currentRelay().CreateMessage(ctx, relay.CreateMessageRequest{
 		Room:   peer.RoomID,
 		Sender: d.Config().Server.BotName,
 		Type:   "text",

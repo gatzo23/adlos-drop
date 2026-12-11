@@ -127,10 +127,16 @@ func (s *Server) handleStatusJSON(w http.ResponseWriter, _ *http.Request) {
 }
 
 // configDTO is the JSON shape exchanged with the Setup Wizard UI.
-// Secrets are never returned to the browser; only boolean indicators are sent.
+// Secrets and the built-in default relay URL are never returned to the browser.
 type configDTO struct {
+	Server  serverDTO  `json:"server"`
 	Routing routingDTO `json:"routing"`
 	Targets targetsDTO `json:"targets"`
+}
+
+type serverDTO struct {
+	CustomURL string `json:"custom_url"`
+	UsingDef  bool   `json:"using_default"`
 }
 
 type routingDTO struct {
@@ -183,7 +189,16 @@ type obsidianDTO struct {
 }
 
 func toConfigDTO(cfg *config.Config) configDTO {
+	customURL := ""
+	usingDef := protocol.IsDefaultRelay(cfg.Server.URL)
+	if !usingDef {
+		customURL = strings.TrimRight(strings.TrimSpace(cfg.Server.URL), "/")
+	}
 	return configDTO{
+		Server: serverDTO{
+			CustomURL: customURL,
+			UsingDef:  usingDef,
+		},
 		Routing: routingDTO{
 			DocumentsTarget: cfg.Routing.DocumentsTarget,
 			TextTarget:      cfg.Routing.TextTarget,
@@ -226,6 +241,11 @@ func toConfigDTO(cfg *config.Config) configDTO {
 
 func mergeConfigDTO(base *config.Config, in configDTO) *config.Config {
 	cp := *base
+	if protocol.IsDefaultRelay(in.Server.CustomURL) {
+		cp.Server.URL = ""
+	} else {
+		cp.Server.URL = strings.TrimRight(strings.TrimSpace(in.Server.CustomURL), "/")
+	}
 	cp.Routing.DocumentsTarget = strings.TrimSpace(in.Routing.DocumentsTarget)
 	cp.Routing.TextTarget = strings.TrimSpace(in.Routing.TextTarget)
 	cp.Routing.MediaTarget = strings.TrimSpace(in.Routing.MediaTarget)

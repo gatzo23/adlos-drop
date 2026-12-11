@@ -25,9 +25,17 @@ type Config struct {
 
 // ServerConfig configures the Adlos PocketBase relay connection.
 type ServerConfig struct {
-	URL          string `yaml:"url"`
+	URL          string `yaml:"url,omitempty"`
 	BotName      string `yaml:"bot_name"`
 	PollInterval string `yaml:"poll_interval"`
+}
+
+// EffectiveRelayURL returns the custom relay URL if configured, otherwise the built-in default relay.
+func (c *Config) EffectiveRelayURL() string {
+	if protocol.IsDefaultRelay(c.Server.URL) {
+		return strings.TrimRight(strings.TrimSpace(protocol.DefaultRelayURL), "/")
+	}
+	return strings.TrimRight(strings.TrimSpace(c.Server.URL), "/")
 }
 
 // WebUIConfig configures the optional local HTTP status and QR pairing page.
@@ -153,7 +161,7 @@ func DefaultStatePath() string {
 func Default() *Config {
 	return &Config{
 		Server: ServerConfig{
-			URL:          protocol.DefaultRelayURL,
+			URL:          "",
 			BotName:      protocol.DefaultBotName,
 			PollInterval: "3s",
 		},
@@ -225,10 +233,11 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults(configDir string) {
-	if strings.TrimSpace(c.Server.URL) == "" {
-		c.Server.URL = protocol.DefaultRelayURL
+	if protocol.IsDefaultRelay(c.Server.URL) {
+		c.Server.URL = ""
+	} else {
+		c.Server.URL = strings.TrimRight(strings.TrimSpace(c.Server.URL), "/")
 	}
-	c.Server.URL = strings.TrimRight(strings.TrimSpace(c.Server.URL), "/")
 	if strings.TrimSpace(c.Server.BotName) == "" {
 		c.Server.BotName = protocol.DefaultBotName
 	}
@@ -416,7 +425,8 @@ const ExampleYAML = `# adlos-drop Konfiguration
 # Umgebungsvariablen wie ${PAPERLESS_API_TOKEN} werden automatisch aufgelöst.
 
 server:
-  url: "https://your-pocketbase.example.com"
+  # Leer lassen für das eingebaute Standard-Relay (optional eigene PocketBase-URL eintragen)
+  url: ""
   bot_name: "Adlos Drop"
   poll_interval: "3s"
 

@@ -169,11 +169,9 @@ func runPair(args []string) error {
 		}
 	}
 
-	rawJSON, _ := payload.MarshalJSONString()
 	fmt.Println("Scanne diesen QR-Code im Adlos Messenger (Kontakt hinzufügen):")
 	fmt.Println(asciiQR)
-	fmt.Printf("Bot-ID: %s | Relay: %s\n", payload.ID, payload.Server)
-	fmt.Printf("QR-JSON: %s\n\n", rawJSON)
+	fmt.Printf("Bot-ID: %s | Relay: %s\n\n", payload.ID, protocol.DisplayRelayURL(payload.Server))
 	fmt.Println("Warte auf Handshake aus dem Adlos Messenger (Abbruch mit Strg+C)...")
 
 	peer, err := d.Pair(ctx)
@@ -252,7 +250,7 @@ func loadRuntime(cfgPath string, autoInit bool) (*config.Config, *state.Store, *
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	client := relay.NewClient(cfg.Server.URL)
+	client := relay.NewClient(cfg.EffectiveRelayURL())
 	d := daemon.New(cfg, store, client, log.Default())
 	return cfg, store, d, nil
 }

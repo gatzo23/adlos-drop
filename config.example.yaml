@@ -3,7 +3,8 @@
 # Umgebungsvariablen wie ${PAPERLESS_API_TOKEN} werden automatisch aufgelöst.
 
 server:
-  url: "https://your-pocketbase.example.com"
+  # Leer lassen für das eingebaute Standard-Relay (optional eigene PocketBase-URL eintragen)
+  url: ""
   bot_name: "Adlos Drop"
   poll_interval: "3s"
 

@@ -16,7 +16,41 @@ import (
 
 // DefaultRelayURL is the default Adlos PocketBase relay server.
 // Can be overridden at build time via -ldflags "-X github.com/gatzo23/adlos-drop/internal/protocol.DefaultRelayURL=...".
-var DefaultRelayURL = "https://your-pocketbase.example.com"
+var DefaultRelayURL = "https://pb.adlos.de"
+
+// IsDefaultRelay reports whether rawURL is empty or matches the built-in default relay.
+func IsDefaultRelay(rawURL string) bool {
+	u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	def := strings.TrimRight(strings.TrimSpace(DefaultRelayURL), "/")
+	return u == "" || strings.EqualFold(u, def)
+}
+
+// DisplayRelayURL returns a safe display label for UI, logs, and chat.
+// The built-in default relay URL is never exposed.
+func DisplayRelayURL(rawURL string) string {
+	if IsDefaultRelay(rawURL) {
+		return "Standard-Relay"
+	}
+	return strings.TrimRight(strings.TrimSpace(rawURL), "/")
+}
+
+// RedactRelayError scrubs the built-in default relay host/URL from error messages
+// so it never leaks into logs, API responses, or chat replies.
+func RedactRelayError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	def := strings.TrimRight(strings.TrimSpace(DefaultRelayURL), "/")
+	if def != "" {
+		msg = strings.ReplaceAll(msg, def, "Standard-Relay")
+		host := strings.TrimPrefix(strings.TrimPrefix(def, "https://"), "http://")
+		if host != "" {
+			msg = strings.ReplaceAll(msg, host, "Standard-Relay")
+		}
+	}
+	return msg
+}
 
 const (
 	// DefaultBotName is the default display name shown in Adlos Messenger.

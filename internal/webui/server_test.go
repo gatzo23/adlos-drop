@@ -24,14 +24,14 @@ type fakeController struct {
 }
 
 func (f *fakeController) QRPayload() protocol.QRPayload {
-	return protocol.NewQRPayload("drop_test", "Adlos Drop", "https://your-pocketbase.example.com")
+	return protocol.NewQRPayload("drop_test", "Adlos Drop", f.cfg.EffectiveRelayURL())
 }
 
 func (f *fakeController) StatusSnapshot() StatusSnapshot {
 	return StatusSnapshot{
 		BotName:       "Adlos Drop",
 		BotID:         "drop_test",
-		RelayURL:      "https://your-pocketbase.example.com",
+		RelayURL:      protocol.DisplayRelayURL(f.cfg.EffectiveRelayURL()),
 		PairingActive: true,
 		ActiveTargets: []string{"folder", "nextcloud"},
 	}
@@ -81,15 +81,26 @@ func TestWebUIConfigSecretMaskingAndUpload(t *testing.T) {
 		t.Fatalf("GET / unexpected: code=%d", rec.Code)
 	}
 
-	// 2. GET /api/config must NOT leak secrets, only has_app_password=true
+	// 2. GET /api/config must NOT leak secrets or the default relay URL
 	req = httptest.NewRequest(http.MethodGet, "/api/config", nil)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if strings.Contains(rec.Body.String(), "super-secret-password") {
 		t.Fatalf("GET /api/config leaked app_password!")
 	}
-	if !strings.Contains(rec.Body.String(), `"has_app_password":true`) {
-		t.Fatalf("GET /api/config missing has_app_password flag: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "pb.adlos.de") {
+		t.Fatalf("GET /api/config leaked default relay URL!")
+	}
+	if !strings.Contains(rec.Body.String(), `"has_app_password":true`) || !strings.Contains(rec.Body.String(), `"using_default":true`) {
+		t.Fatalf("GET /api/config missing expected flags: %s", rec.Body.String())
+	}
+
+	// 2b. GET /api/status must show "Standard-Relay" and never leak default relay URL
+	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "pb.adlos.de") || !strings.Contains(rec.Body.String(), `"Standard-Relay"`) {
+		t.Fatalf("GET /api/status leaked relay URL or missing label: %s", rec.Body.String())
 	}
 
 	// 3. POST /api/config with blank password preserves existing secret

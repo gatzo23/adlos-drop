@@ -309,6 +309,18 @@
           </div>
         </div>
 
+        <!-- RELAY SERVER (OPTIONAL CUSTOM) -->
+        <div class="platform-card">
+          <h3>🌐 Relay-Server (optional)</h3>
+          <p class="muted" style="margin:0.35rem 0 0.75rem;">
+            Standardmäßig wird automatisch das eingebaute Standard-Relay verwendet. Wenn du deinen eigenen PocketBase-Server betreibst, kannst du ihn hier eintragen:
+          </p>
+          <div class="field" style="margin-bottom:0;">
+            <label for="server-custom-url">Eigene Relay-Adresse (leer lassen für Standard-Relay)</label>
+            <input id="server-custom-url" type="url" placeholder="Leer = Standard-Relay (oder z. B. https://pb.meine-domain.de)">
+          </div>
+        </div>
+
         <!-- SMART ROUTING -->
         <div class="platform-card">
           <h3>Automatisches Smart-Routing (wenn kein #Hashtag angegeben ist)</h3>
@@ -404,6 +416,9 @@
       const tagsStr = document.getElementById('pl-tags').value.trim();
       const plTags = tagsStr ? tagsStr.split(',').map(s => s.trim()).filter(Boolean) : [];
       return {
+        server: {
+          custom_url: document.getElementById('server-custom-url').value.trim()
+        },
         routing: {
           documents_target: document.getElementById('rt-docs').value,
           text_target: document.getElementById('rt-text').value,
@@ -447,6 +462,8 @@
     async function loadConfig() {
       const res = await fetch('/api/config');
       const cfg = await res.json();
+
+      document.getElementById('server-custom-url').value = (cfg.server && cfg.server.custom_url) || '';
 
       document.getElementById('en-folder').checked = cfg.targets.folder.enabled;
       document.getElementById('folder-path').value = cfg.targets.folder.path || '';
@@ -544,6 +561,8 @@
       const data = await res.json();
       if (data.ok) {
         showAlert(box, true, '✅ ' + data.message);
+        const qrImg = document.querySelector('#tab-pair img');
+        if (qrImg) qrImg.src = '/qr.png?t=' + Date.now();
         await loadConfig();
         await loadStatus();
       } else {
