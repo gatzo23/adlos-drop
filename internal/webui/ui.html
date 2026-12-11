@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Adlos Drop – Setup & Upload</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f3f4f6;
+      --card: #ffffff;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --ok-bg: #dcfce7;
+      --ok-fg: #166534;
+      --err-bg: #fee2e2;
+      --err-fg: #991b1b;
+      --chip-bg: #f3f4f6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --border: #334155;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-hover: #2563eb;
+        --ok-bg: #14532d;
+        --ok-fg: #bbf7d0;
+        --err-bg: #7f1d1d;
+        --err-fg: #fecaca;
+        --chip-bg: #0f172a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 1.5rem 1rem 3rem;
+      line-height: 1.5;
+    }
+    .container { max-width: 860px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 1rem; margin-bottom: 1.25rem;
+    }
+    header h1 { margin: 0; font-size: 1.6rem; }
+    .meta { font-size: 0.88rem; color: var(--muted); }
+    .tabs { display: flex; gap: 0.5rem; margin-bottom: 1.25rem; flex-wrap: wrap; }
+    .tab-btn {
+      padding: 0.6rem 1.1rem; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--card); color: var(--text); cursor: pointer; font-weight: 600;
+    }
+    .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 1.25rem 1.4rem; margin-bottom: 1rem;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+    h2 { margin: 0 0 0.75rem; font-size: 1.2rem; }
+    h3 { margin: 0; font-size: 1.05rem; }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+    .target-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.65rem; margin: 0.75rem 0 1rem; }
+    .target-pill {
+      display: flex; align-items: center; gap: 0.6rem; padding: 0.75rem 0.9rem;
+      border: 2px solid var(--border); border-radius: 12px; cursor: pointer;
+      background: var(--chip-bg); font-weight: 600; user-select: none;
+    }
+    .target-pill input { width: 1.1rem; height: 1.1rem; accent-color: var(--primary); }
+    .target-pill:has(input:checked) { border-color: var(--primary); }
+    .dropzone {
+      border: 2px dashed var(--border); border-radius: 12px; padding: 1.5rem;
+      text-align: center; cursor: pointer; margin-bottom: 1rem;
+    }
+    .dropzone.drag { border-color: var(--primary); background: rgba(37, 99, 235, 0.08); }
+    .field { margin-bottom: 0.85rem; }
+    .field label { display: block; font-size: 0.88rem; font-weight: 600; margin-bottom: 0.25rem; }
+    .field input[type="text"], .field input[type="url"], .field input[type="password"], .field select {
+      width: 100%; padding: 0.55rem 0.75rem; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.95rem;
+    }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem; }
+    .platform-card {
+      border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.1rem; margin-bottom: 0.9rem;
+    }
+    .platform-header {
+      display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;
+    }
+    .platform-toggle { display: flex; align-items: center; gap: 0.6rem; cursor: pointer; font-weight: 700; }
+    .platform-toggle input { width: 1.15rem; height: 1.15rem; accent-color: var(--primary); }
+    .platform-body { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+    .platform-body.hidden { display: none; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 0.4rem;
+      padding: 0.6rem 1.1rem; border-radius: 9px; border: 1px solid transparent;
+      font-weight: 600; cursor: pointer; font-size: 0.95rem;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: var(--chip-bg); color: var(--text); border-color: var(--border); }
+    .alert {
+      padding: 0.75rem 1rem; border-radius: 10px; margin-top: 0.85rem; font-size: 0.92rem;
+      white-space: pre-wrap;
+    }
+    .alert.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .alert.err { background: var(--err-bg); color: var(--err-fg); }
+    .alert.hidden { display: none; }
+    .check-inline { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; margin-top: 0.35rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.55rem 0.5rem; border-bottom: 1px solid var(--border); }
+    code { background: var(--chip-bg); padding: 0.15rem 0.35rem; border-radius: 5px; font-size: 0.88em; }
+    .qr-wrap { text-align: center; }
+    .qr-wrap img { background: #fff; padding: 10px; border-radius: 12px; border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1 id="bot-title">Adlos Drop</h1>
+        <div class="meta" id="header-meta">Lade Status…</div>
+      </div>
+      <div class="meta" id="active-badges"></div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="upload">📤 Dokument hochladen</button>
+      <button class="tab-btn" data-tab="setup">⚙️ Plattformen einrichten</button>
+      <button class="tab-btn" data-tab="pair">📱 Adlos koppeln & Verlauf</button>
+    </nav>
+
+    <!-- TAB 1: UPLOAD -->
+    <section id="tab-upload" class="panel active">
+      <div class="card">
+        <h2>Dokument oder Notiz ablegen</h2>
+        <p class="muted">Wähle einfach ein oder mehrere aktivierte Ziele aus und lade deine Datei hoch.</p>
+        <div id="upload-targets" class="target-grid"></div>
+        <div id="no-targets-hint" class="alert err hidden">Noch kein Ziel aktiviert. Bitte zuerst unter „Plattformen einrichten“ mindestens ein Ziel aktivieren.</div>
+
+        <form id="upload-form">
+          <div id="dropzone" class="dropzone">
+            <input id="file-input" type="file" hidden>
+            <strong id="file-label">Datei hierher ziehen oder klicken zum Auswählen</strong>
+            <div class="muted">PDFs, Fotos, Sprachnotizen oder beliebige Dateien</div>
+          </div>
+
+          <div class="row">
+            <div class="field">
+              <label for="upload-title">Titel / Textnotiz (optional)</label>
+              <input id="upload-title" type="text" placeholder="z. B. Rechnung Handwerker">
+            </div>
+            <div class="field">
+              <label for="upload-tags">Tags (optional, kommagetrennt)</label>
+              <input id="upload-tags" type="text" placeholder="z. B. steuer, privat">
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary">Jetzt hochladen</button>
+          <div id="upload-result" class="alert hidden"></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>Aus dem Adlos Messenger senden</h3>
+        <p class="muted">
+          Schicke Fotos, PDFs oder Texte direkt im Adlos-Chat an diesen Bot – wähle das Ziel per Hashtag:
+          <code>#lokal</code>, <code>#nextcloud</code>, <code>#paperless</code>, <code>#obsidian</code>
+          (oder lass sie automatisch per Smart-Routing verteilen).
+        </p>
+      </div>
+    </section>
+
+    <!-- TAB 2: SETUP WIZARD -->
+    <section id="tab-setup" class="panel">
+      <div class="card">
+        <h2>Plattformen auswählen & verbinden (1 bis n)</h2>
+        <p class="muted">Hake alle Plattformen an, die du nutzen möchtest, gib die Zugangsdaten ein und teste die Verbindung direkt.</p>
+
+        <!-- LOKAL / FOLDER -->
+        <div class="platform-card">
+          <div class="platform-header">
+            <label class="platform-toggle">
+              <input type="checkbox" id="en-folder">
+              <span>📁 Lokal / NAS-Ordner</span>
+            </label>
+            <button type="button" class="btn btn-secondary" onclick="testTarget('folder')">Verbindung testen</button>
+          </div>
+          <div class="platform-body" id="body-folder">
+            <div class="field">
+              <label for="folder-path">Zielordner (lokal oder NAS-Mount)</label>
+              <input id="folder-path" type="text" placeholder="./drops oder /mnt/nas/drops">
+            </div>
+            <label class="check-inline"><input type="checkbox" id="folder-month"> Nach Monat sortieren (<code>YYYY-MM/…</code>)</label>
+            <label class="check-inline"><input type="checkbox" id="folder-text"> Reine Textnachrichten als Datei speichern</label>
+            <div id="test-folder" class="alert hidden"></div>
+          </div>
+        </div>
+
+        <!-- NEXTCLOUD -->
+        <div class="platform-card">
+          <div class="platform-header">
+            <label class="platform-toggle">
+              <input type="checkbox" id="en-nextcloud">
+              <span>☁️ Nextcloud (WebDAV)</span>
+            </label>
+            <button type="button" class="btn btn-secondary" onclick="testTarget('nextcloud')">Verbindung testen</button>
+          </div>
+          <div class="platform-body" id="body-nextcloud">
+            <div class="row">
+              <div class="field">
+                <label for="nc-url">Nextcloud URL</label>
+                <input id="nc-url" type="url" placeholder="https://cloud.beispiel.de">
+              </div>
+              <div class="field">
+                <label for="nc-folder">Zielordner in Nextcloud</label>
+                <input id="nc-folder" type="text" placeholder="Adlos-Drop">
+              </div>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label for="nc-user">Benutzername</label>
+                <input id="nc-user" type="text" placeholder="dein-benutzername">
+              </div>
+              <div class="field">
+                <label for="nc-pass">App-Passwort <span id="nc-pass-hint" class="muted"></span></label>
+                <input id="nc-pass" type="password" placeholder="In Nextcloud unter Einstellungen → Sicherheit erstellen">
+              </div>
+            </div>
+            <label class="check-inline"><input type="checkbox" id="nc-month"> Nach Monat sortieren (<code>YYYY-MM/…</code>)</label>
+            <div id="test-nextcloud" class="alert hidden"></div>
+          </div>
+        </div>
+
+        <!-- PAPERLESS-NGX -->
+        <div class="platform-card">
+          <div class="platform-header">
+            <label class="platform-toggle">
+              <input type="checkbox" id="en-paperless">
+              <span>📄 Paperless-ngx</span>
+            </label>
+            <button type="button" class="btn btn-secondary" onclick="testTarget('paperless')">Verbindung testen</button>
+          </div>
+          <div class="platform-body" id="body-paperless">
+            <div class="row">
+              <div class="field">
+                <label for="pl-url">Paperless-ngx URL</label>
+                <input id="pl-url" type="url" placeholder="http://192.168.1.10:8000">
+              </div>
+              <div class="field">
+                <label for="pl-token">API-Token <span id="pl-token-hint" class="muted"></span></label>
+                <input id="pl-token" type="password" placeholder="Paperless Profil → API-Token">
+              </div>
+            </div>
+            <div class="field">
+              <label for="pl-tags">Standard-Tags (kommagetrennt, optional)</label>
+              <input id="pl-tags" type="text" placeholder="adlos-drop, posteingang">
+            </div>
+            <label class="check-inline"><input type="checkbox" id="pl-resolve"> Hashtags automatisch auf Paperless-Tag-IDs auflösen</label>
+            <div id="test-paperless" class="alert hidden"></div>
+          </div>
+        </div>
+
+        <!-- OBSIDIAN -->
+        <div class="platform-card">
+          <div class="platform-header">
+            <label class="platform-toggle">
+              <input type="checkbox" id="en-obsidian">
+              <span>📝 Obsidian / Markdown-Vault</span>
+            </label>
+            <button type="button" class="btn btn-secondary" onclick="testTarget('obsidian')">Verbindung testen</button>
+          </div>
+          <div class="platform-body" id="body-obsidian">
+            <div class="row">
+              <div class="field">
+                <label for="obs-vault">Vault-Pfad</label>
+                <input id="obs-vault" type="text" placeholder="/pfad/zum/Obsidian-Vault">
+              </div>
+              <div class="field">
+                <label for="obs-mode">Modus</label>
+                <select id="obs-mode">
+                  <option value="daily">Tägliche Notiz (YYYY-MM-DD.md)</option>
+                  <option value="inbox">Zentrale Inbox (Inbox.md)</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label for="obs-daily">Daily-Ordner</label>
+                <input id="obs-daily" type="text" placeholder="Daily">
+              </div>
+              <div class="field">
+                <label for="obs-inbox">Inbox-Datei</label>
+                <input id="obs-inbox" type="text" placeholder="Inbox.md">
+              </div>
+              <div class="field">
+                <label for="obs-attach">Anhänge-Ordner</label>
+                <input id="obs-attach" type="text" placeholder="attachments">
+              </div>
+            </div>
+            <div id="test-obsidian" class="alert hidden"></div>
+          </div>
+        </div>
+
+        <!-- SMART ROUTING -->
+        <div class="platform-card">
+          <h3>Automatisches Smart-Routing (wenn kein #Hashtag angegeben ist)</h3>
+          <div class="row" style="margin-top:0.75rem;">
+            <div class="field">
+              <label for="rt-docs">PDFs & Dokument-Fotos</label>
+              <select id="rt-docs">
+                <option value="paperless">Paperless-ngx</option>
+                <option value="nextcloud">Nextcloud</option>
+                <option value="folder">Lokal / NAS</option>
+                <option value="obsidian">Obsidian</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="rt-text">Textnotizen</label>
+              <select id="rt-text">
+                <option value="obsidian">Obsidian</option>
+                <option value="nextcloud">Nextcloud</option>
+                <option value="folder">Lokal / NAS</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="rt-media">Audio & sonstige Dateien</label>
+              <select id="rt-media">
+                <option value="folder">Lokal / NAS</option>
+                <option value="nextcloud">Nextcloud</option>
+                <option value="obsidian">Obsidian</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary" onclick="saveConfig()">💾 Einstellungen speichern & aktivieren</button>
+        <div id="save-result" class="alert hidden"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PAIRING & RECENT -->
+    <section id="tab-pair" class="panel">
+      <div class="card qr-wrap">
+        <h2>Mit Adlos Messenger koppeln</h2>
+        <p class="muted">QR-Code in der Adlos-App unter „Kontakt hinzufügen“ scannen:</p>
+        <img src="/qr.png" alt="Adlos Pairing QR Code" width="260" height="260">
+        <p class="muted" id="pair-meta"></p>
+      </div>
+
+      <div class="card">
+        <h2>Letzte Drops</h2>
+        <table>
+          <thead><tr><th>Zeit</th><th>Quelle</th><th>Ziel</th><th>Inhalt</th><th>Status</th></tr></thead>
+          <tbody id="recent-body"><tr><td colspan="5" class="muted">Noch keine Drops verarbeitet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const TARGET_LABELS = {
+      folder: "📁 Lokal / NAS",
+      nextcloud: "☁️ Nextcloud",
+      paperless: "📄 Paperless-ngx",
+      obsidian: "📝 Obsidian"
+    };
+
+    // Tab switching
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    // Platform collapse toggles
+    ['folder', 'nextcloud', 'paperless', 'obsidian'].forEach(name => {
+      const cb = document.getElementById('en-' + name);
+      cb.addEventListener('change', () => syncPlatformVisibility(name));
+    });
+
+    function syncPlatformVisibility(name) {
+      const on = document.getElementById('en-' + name).checked;
+      document.getElementById('body-' + name).classList.toggle('hidden', !on);
+    }
+
+    function showAlert(el, ok, text) {
+      el.textContent = text;
+      el.classList.remove('hidden', 'ok', 'err');
+      el.classList.add(ok ? 'ok' : 'err');
+    }
+
+    function collectConfigPayload() {
+      const tagsStr = document.getElementById('pl-tags').value.trim();
+      const plTags = tagsStr ? tagsStr.split(',').map(s => s.trim()).filter(Boolean) : [];
+      return {
+        routing: {
+          documents_target: document.getElementById('rt-docs').value,
+          text_target: document.getElementById('rt-text').value,
+          media_target: document.getElementById('rt-media').value,
+          default_target: document.getElementById('rt-media').value
+        },
+        targets: {
+          folder: {
+            enabled: document.getElementById('en-folder').checked,
+            path: document.getElementById('folder-path').value,
+            organize_by_month: document.getElementById('folder-month').checked,
+            save_text_as_file: document.getElementById('folder-text').checked
+          },
+          nextcloud: {
+            enabled: document.getElementById('en-nextcloud').checked,
+            url: document.getElementById('nc-url').value,
+            username: document.getElementById('nc-user').value,
+            app_password: document.getElementById('nc-pass').value,
+            folder: document.getElementById('nc-folder').value,
+            organize_by_month: document.getElementById('nc-month').checked
+          },
+          paperless: {
+            enabled: document.getElementById('en-paperless').checked,
+            url: document.getElementById('pl-url').value,
+            api_token: document.getElementById('pl-token').value,
+            default_tags: plTags,
+            resolve_tags: document.getElementById('pl-resolve').checked
+          },
+          obsidian: {
+            enabled: document.getElementById('en-obsidian').checked,
+            vault_path: document.getElementById('obs-vault').value,
+            mode: document.getElementById('obs-mode').value,
+            daily_folder: document.getElementById('obs-daily').value,
+            inbox_file: document.getElementById('obs-inbox').value,
+            attachments_folder: document.getElementById('obs-attach').value
+          }
+        }
+      };
+    }
+
+    async function loadConfig() {
+      const res = await fetch('/api/config');
+      const cfg = await res.json();
+
+      document.getElementById('en-folder').checked = cfg.targets.folder.enabled;
+      document.getElementById('folder-path').value = cfg.targets.folder.path || '';
+      document.getElementById('folder-month').checked = cfg.targets.folder.organize_by_month;
+      document.getElementById('folder-text').checked = cfg.targets.folder.save_text_as_file;
+
+      document.getElementById('en-nextcloud').checked = cfg.targets.nextcloud.enabled;
+      document.getElementById('nc-url').value = cfg.targets.nextcloud.url || '';
+      document.getElementById('nc-user').value = cfg.targets.nextcloud.username || '';
+      document.getElementById('nc-folder').value = cfg.targets.nextcloud.folder || 'Adlos-Drop';
+      document.getElementById('nc-month').checked = cfg.targets.nextcloud.organize_by_month;
+      document.getElementById('nc-pass').value = '';
+      document.getElementById('nc-pass-hint').textContent = cfg.targets.nextcloud.has_app_password ? '(gespeichert – leer lassen zum Beibehalten)' : '';
+
+      document.getElementById('en-paperless').checked = cfg.targets.paperless.enabled;
+      document.getElementById('pl-url').value = cfg.targets.paperless.url || '';
+      document.getElementById('pl-tags').value = (cfg.targets.paperless.default_tags || []).join(', ');
+      document.getElementById('pl-resolve').checked = cfg.targets.paperless.resolve_tags;
+      document.getElementById('pl-token').value = '';
+      document.getElementById('pl-token-hint').textContent = cfg.targets.paperless.has_api_token ? '(gespeichert – leer lassen zum Beibehalten)' : '';
+
+      document.getElementById('en-obsidian').checked = cfg.targets.obsidian.enabled;
+      document.getElementById('obs-vault').value = cfg.targets.obsidian.vault_path || '';
+      document.getElementById('obs-mode').value = cfg.targets.obsidian.mode || 'daily';
+      document.getElementById('obs-daily').value = cfg.targets.obsidian.daily_folder || 'Daily';
+      document.getElementById('obs-inbox').value = cfg.targets.obsidian.inbox_file || 'Inbox.md';
+      document.getElementById('obs-attach').value = cfg.targets.obsidian.attachments_folder || 'attachments';
+
+      document.getElementById('rt-docs').value = cfg.routing.documents_target || 'paperless';
+      document.getElementById('rt-text').value = cfg.routing.text_target || 'obsidian';
+      document.getElementById('rt-media').value = cfg.routing.media_target || 'folder';
+
+      ['folder', 'nextcloud', 'paperless', 'obsidian'].forEach(syncPlatformVisibility);
+    }
+
+    async function loadStatus() {
+      const res = await fetch('/api/status');
+      const st = await res.json();
+      document.getElementById('bot-title').textContent = st.bot_name || 'Adlos Drop';
+      document.getElementById('header-meta').textContent =
+        `Relay: ${st.relay_url} · Gekoppelte Geräte: ${st.peer_count} · Uptime: ${st.uptime}`;
+      document.getElementById('pair-meta').textContent =
+        `Bot-ID: ${st.bot_id} · Pairing aktiv: ${st.pairing_active ? 'Ja' : 'Nein (für neue Geräte: adlos-drop pair)'}`;
+
+      const active = st.active_targets || [];
+      const container = document.getElementById('upload-targets');
+      const prevChecked = new Set(Array.from(container.querySelectorAll('input:checked')).map(i => i.value));
+      container.innerHTML = '';
+      document.getElementById('no-targets-hint').classList.toggle('hidden', active.length > 0);
+      active.forEach((name, idx) => {
+        const label = document.createElement('label');
+        label.className = 'target-pill';
+        const checked = prevChecked.size > 0 ? prevChecked.has(name) : idx === 0;
+        label.innerHTML = `<input type="checkbox" name="targets" value="${name}" ${checked ? 'checked' : ''}> <span>${TARGET_LABELS[name] || name}</span>`;
+        container.appendChild(label);
+      });
+
+      const tbody = document.getElementById('recent-body');
+      const drops = st.recent_drops || [];
+      if (drops.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted">Noch keine Drops verarbeitet.</td></tr>';
+      } else {
+        tbody.innerHTML = drops.map(d => {
+          const dt = new Date(d.timestamp).toLocaleString('de-DE');
+          return `<tr><td>${dt}</td><td>${escapeHtml(d.sender || '')}</td><td><code>${escapeHtml(d.target)}</code></td><td>${escapeHtml(d.summary)}</td><td>${escapeHtml(d.status)}</td></tr>`;
+        }).join('');
+      }
+    }
+
+    async function testTarget(name) {
+      const box = document.getElementById('test-' + name);
+      document.getElementById('body-' + name).classList.remove('hidden');
+      showAlert(box, true, 'Prüfe Verbindung…');
+      const payload = collectConfigPayload();
+      const res = await fetch('/api/test-target', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: name, targets: payload.targets })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showAlert(box, true, '✅ ' + data.message);
+      } else {
+        showAlert(box, false, '❌ ' + (data.error || 'Fehlgeschlagen'));
+      }
+    }
+
+    async function saveConfig() {
+      const box = document.getElementById('save-result');
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(collectConfigPayload())
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showAlert(box, true, '✅ ' + data.message);
+        await loadConfig();
+        await loadStatus();
+      } else {
+        showAlert(box, false, '❌ ' + (data.error || 'Speichern fehlgeschlagen'));
+      }
+    }
+
+    // Drag & Drop Upload
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('file-input');
+    const fileLabel = document.getElementById('file-label');
+
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('drag'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+    dropzone.addEventListener('drop', e => {
+      e.preventDefault();
+      dropzone.classList.remove('drag');
+      if (e.dataTransfer.files.length > 0) {
+        fileInput.files = e.dataTransfer.files;
+        fileLabel.textContent = 'Ausgewählt: ' + fileInput.files[0].name;
+      }
+    });
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files.length > 0) {
+        fileLabel.textContent = 'Ausgewählt: ' + fileInput.files[0].name;
+      }
+    });
+
+    document.getElementById('upload-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const box = document.getElementById('upload-result');
+      const checked = Array.from(document.querySelectorAll('#upload-targets input:checked')).map(i => i.value);
+      if (checked.length === 0) {
+        showAlert(box, false, 'Bitte mindestens ein Ziel auswählen.');
+        return;
+      }
+      const fd = new FormData();
+      checked.forEach(t => fd.append('targets', t));
+      fd.append('title', document.getElementById('upload-title').value);
+      fd.append('tags', document.getElementById('upload-tags').value);
+      if (fileInput.files.length > 0) {
+        fd.append('file', fileInput.files[0]);
+      }
+
+      showAlert(box, true, 'Lade hoch…');
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.ok) {
+        showAlert(box, true, (data.messages || ['✅ Erfolgreich abgelegt.']).join('\n'));
+        document.getElementById('upload-title').value = '';
+        document.getElementById('upload-tags').value = '';
+        fileInput.value = '';
+        fileLabel.textContent = 'Datei hierher ziehen oder klicken zum Auswählen';
+        await loadStatus();
+      } else {
+        const extra = data.messages && data.messages.length ? '\n' + data.messages.join('\n') : '';
+        showAlert(box, false, '❌ ' + (data.error || 'Upload fehlgeschlagen') + extra);
+      }
+    });
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    loadConfig();
+    loadStatus();
+  </script>
+</body>
+</html>

@@ -10,11 +10,13 @@ Sende Fotos, Belege, PDFs, Sprachnotizen, beliebige Dateien oder schnelle Gedank
 
 - **Echte Ende-zu-Ende-Verschlüsselung (AES-256-CBC, PKCS7):** Alle Texte und Dateien werden erst lokal bei dir entschlüsselt und nach erfolgreicher Ablage sofort wieder vom Relay gelöscht.
 - **Kein Port-Forwarding & kein VPN nötig:** `adlos-drop` baut ausschließlich ausgehende HTTPS-Verbindungen zum Adlos-Relay (deine PocketBase-Instanz) auf.
-- **Drei modulare Ziele (einzeln oder gleichzeitig nutzbar):**
+- **Vier modulare Ziele (1 bis n gleichzeitig nutzbar – inkl. Web-Einrichtungsassistent):**
+  - **Lokaler Ordner / NAS-Drop:** Speichert Dateien sauber sortiert (`YYYY-MM/YYYY-MM-DD_HHMMSS_<dateiname>`) – ideal für Synology/TrueNAS, Immich oder deinen Desktop.
+  - **Nextcloud (WebDAV):** Lädt Dateien & Notizen direkt per App-Passwort in deine Nextcloud (`Adlos-Drop/YYYY-MM/...`) – ganz ohne Nextcloud-Plugin.
   - **Paperless-ngx:** Lädt Fotos/PDFs inkl. Titel & `#tags` direkt an `/api/documents/post_document/` hoch und antwortet im Chat mit der Task-ID.
-  - **Lokaler Ordner / NAS-Drop:** Speichert Dateien sauber sortiert (`YYYY-MM/YYYY-MM-DD_HHMMSS_<dateiname>`) – ideal für Synology/TrueNAS, Nextcloud, Immich oder deinen Desktop.
   - **Obsidian / Markdown-Vault:** Hängt Textnotizen und verlinkte Anhänge (`attachments/`) direkt mit Zeitstempel an deine tägliche Notiz (`YYYY-MM-DD.md`) oder `Inbox.md`.
-- **Smart-Routing & Chat-Befehle:** Automatische Zuordnung nach Dateityp oder gezielt per `#paperless`, `#obsidian`, `#folder` sowie `/help`, `/targets`, `/status`, `/recent`.
+- **Eingebaute Setup- & Upload-Oberfläche (`http://127.0.0.1:8787`):** Plattformen per Klick aktivieren, Zugangsdaten eingeben, live Verbindung testen, QR-Code scannen und Dokumente direkt per Zielauswahl (`Lokal`, `Nextcloud`, `Paperless-ngx`, `Obsidian`) hochladen.
+- **Smart-Routing & Chat-Befehle:** Automatische Zuordnung nach Dateityp oder gezielt per `#lokal`, `#nextcloud`, `#paperless`, `#obsidian` sowie `/help`, `/targets`, `/status`, `/recent`.
 
 ---
 
@@ -150,11 +152,30 @@ CGO_ENABLED=0 go build -trimpath -o adlos-drop ./cmd/adlos-drop
 
 ---
 
-## Ziele konfigurieren
+## Ziele konfigurieren (am einfachsten per Browser-Assistent!)
 
-Du kannst eines, zwei oder alle drei Ziele gleichzeitig in der `config.yaml` aktivieren:
+Sobald `adlos-drop run` läuft, öffne einfach **`http://127.0.0.1:8787`** im Browser:
+1. Wechsle auf **„⚙️ Plattformen einrichten“**.
+2. Hake 1 bis n gewünschte Plattformen an (**Lokal / NAS**, **Nextcloud**, **Paperless-ngx**, **Obsidian**).
+3. Gib die jeweiligen Zugangsdaten ein, klicke auf **„Verbindung testen“** und speichere – Änderungen sind sofort ohne Neustart aktiv.
+4. Unter **„📤 Dokument hochladen“** kannst du Dateien auch direkt im Browser ablegen und einfach per Klick wählen (`Lokal`, `Nextcloud`, `Paperless-ngx`, `Obsidian`).
 
-### 1. Paperless-ngx
+Alternativ kannst du die Ziele auch direkt in der `config.yaml` eintragen:
+
+### 1. Nextcloud (WebDAV)
+```yaml
+targets:
+  nextcloud:
+    enabled: true
+    url: "https://cloud.beispiel.de"
+    username: "dein-benutzername"
+    app_password: "DEIN_APP_PASSWORT" # oder "${NEXTCLOUD_APP_PASSWORD}"
+    folder: "Adlos-Drop"
+    organize_by_month: true
+```
+*(Ein App-Passwort erstellst du in Nextcloud unter Persönliche Einstellungen → Sicherheit → Geräte & Sitzungen → Neues App-Passwort erstellen.)*
+
+### 2. Paperless-ngx
 ```yaml
 targets:
   paperless:
@@ -167,7 +188,7 @@ targets:
 ```
 *(Den API-Token findest du in Paperless-ngx unter Profil → Mein Profil → API-Token generieren.)*
 
-### 2. Lokaler Ordner / NAS-Drop
+### 3. Lokaler Ordner / NAS-Drop
 ```yaml
 targets:
   folder:
@@ -177,7 +198,7 @@ targets:
     save_text_as_file: true
 ```
 
-### 3. Obsidian / Markdown-Vault
+### 4. Obsidian / Markdown-Vault
 ```yaml
 targets:
   obsidian:

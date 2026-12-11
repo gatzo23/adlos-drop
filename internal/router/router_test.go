@@ -129,3 +129,25 @@ func TestCustomRulesAndCommands(t *testing.T) {
 		t.Errorf("command = %q, want /status", dec.Command)
 	}
 }
+
+func TestNextcloudAndLokalAliases(t *testing.T) {
+	cfg := config.RoutingConfig{
+		DocumentsTarget: "paperless",
+		TextTarget:      "obsidian",
+		MediaTarget:     "folder",
+		DefaultTarget:   "folder",
+	}
+	r := New(cfg, map[string]bool{
+		"paperless": true,
+		"nextcloud": true,
+		"folder":    true,
+	})
+
+	dec, err := r.Route("#nextcloud #lokal Vertrag", "vertrag.pdf", "")
+	if err != nil {
+		t.Fatalf("route nextcloud+lokal: %v", err)
+	}
+	if !reflect.DeepEqual(dec.Targets, []string{"nextcloud", "folder"}) {
+		t.Errorf("targets = %v, want [nextcloud folder]", dec.Targets)
+	}
+}

@@ -70,8 +70,23 @@ type RoutingRule struct {
 // TargetsConfig holds configuration for all pluggable target backends.
 type TargetsConfig struct {
 	Paperless PaperlessConfig `yaml:"paperless"`
+	Nextcloud NextcloudConfig `yaml:"nextcloud"`
 	Folder    FolderConfig    `yaml:"folder"`
 	Obsidian  ObsidianConfig  `yaml:"obsidian"`
+}
+
+// NextcloudConfig configures the Nextcloud WebDAV backend.
+type NextcloudConfig struct {
+	Enabled          bool   `yaml:"enabled"`
+	URL              string `yaml:"url"`
+	Username         string `yaml:"username"`
+	AppPassword      string `yaml:"app_password"`
+	Folder           string `yaml:"folder"`
+	OrganizeByMonth  bool   `yaml:"organize_by_month"`
+	SaveTextAsFile   bool   `yaml:"save_text_as_file"`
+	TextExtension    string `yaml:"text_extension"`
+	PerUserSubfolder bool   `yaml:"per_user_subfolder"`
+	Timeout          string `yaml:"timeout,omitempty"`
 }
 
 // PaperlessConfig configures the Paperless-ngx backend.
@@ -143,7 +158,7 @@ func Default() *Config {
 			PollInterval: "3s",
 		},
 		WebUI: WebUIConfig{
-			Enabled: false,
+			Enabled: true,
 			Listen:  "127.0.0.1:8787",
 		},
 		Security: SecurityConfig{
@@ -160,6 +175,14 @@ func Default() *Config {
 				Enabled:     false,
 				ResolveTags: true,
 				Timeout:     "60s",
+			},
+			Nextcloud: NextcloudConfig{
+				Enabled:         false,
+				Folder:          "Adlos-Drop",
+				OrganizeByMonth: true,
+				SaveTextAsFile:  true,
+				TextExtension:   ".txt",
+				Timeout:         "60s",
 			},
 			Folder: FolderConfig{
 				Enabled:         true,
@@ -237,6 +260,15 @@ func (c *Config) applyDefaults(configDir string) {
 	if strings.TrimSpace(c.Targets.Paperless.Timeout) == "" {
 		c.Targets.Paperless.Timeout = "60s"
 	}
+	if strings.TrimSpace(c.Targets.Nextcloud.Folder) == "" {
+		c.Targets.Nextcloud.Folder = "Adlos-Drop"
+	}
+	if strings.TrimSpace(c.Targets.Nextcloud.TextExtension) == "" {
+		c.Targets.Nextcloud.TextExtension = ".txt"
+	}
+	if strings.TrimSpace(c.Targets.Nextcloud.Timeout) == "" {
+		c.Targets.Nextcloud.Timeout = "60s"
+	}
 	if strings.TrimSpace(c.Targets.Folder.TextExtension) == "" {
 		c.Targets.Folder.TextExtension = ".txt"
 	}
@@ -271,28 +303,63 @@ func (c *Config) Validate() error {
 	if _, err := time.ParseDuration(c.Server.PollInterval); err != nil {
 		return fmt.Errorf("invalid server.poll_interval %q: %w", c.Server.PollInterval, err)
 	}
-	if !c.Targets.Paperless.Enabled && !c.Targets.Folder.Enabled && !c.Targets.Obsidian.Enabled {
-		return errors.New("at least one target backend (paperless, folder, or obsidian) must be enabled")
+	if !c.Targets.Paperless.Enabled && !c.Targets.Nextcloud.Enabled && !c.Targets.Folder.Enabled && !c.Targets.Obsidian.Enabled {
+		return errors.New("mindestens ein Ziel-Backend (paperless, nextcloud, folder oder obsidian) muss aktiviert sein")
 	}
 	if c.Targets.Paperless.Enabled {
 		if strings.TrimSpace(c.Targets.Paperless.URL) == "" {
-			return errors.New("targets.paperless.url is required when paperless is enabled")
+			return errors.New("targets.paperless.url ist erforderlich, wenn Paperless-ngx aktiviert ist")
 		}
 		if strings.TrimSpace(c.Targets.Paperless.APIToken) == "" {
-			return errors.New("targets.paperless.api_token is required when paperless is enabled")
+			return errors.New("targets.paperless.api_token ist erforderlich, wenn Paperless-ngx aktiviert ist")
+		}
+	}
+	if c.Targets.Nextcloud.Enabled {
+		if strings.TrimSpace(c.Targets.Nextcloud.URL) == "" {
+			return errors.New("targets.nextcloud.url ist erforderlich, wenn Nextcloud aktiviert ist")
+		}
+		if strings.TrimSpace(c.Targets.Nextcloud.Username) == "" {
+			return errors.New("targets.nextcloud.username ist erforderlich, wenn Nextcloud aktiviert ist")
+		}
+		if strings.TrimSpace(c.Targets.Nextcloud.AppPassword) == "" {
+			return errors.New("targets.nextcloud.app_password ist erforderlich, wenn Nextcloud aktiviert ist")
 		}
 	}
 	if c.Targets.Folder.Enabled && strings.TrimSpace(c.Targets.Folder.Path) == "" {
-		return errors.New("targets.folder.path is required when folder is enabled")
+		return errors.New("targets.folder.path ist erforderlich, wenn der lokale Ordner aktiviert ist")
 	}
 	if c.Targets.Obsidian.Enabled {
 		if strings.TrimSpace(c.Targets.Obsidian.VaultPath) == "" {
-			return errors.New("targets.obsidian.vault_path is required when obsidian is enabled")
+			return errors.New("targets.obsidian.vault_path ist erforderlich, wenn Obsidian aktiviert ist")
 		}
 		mode := strings.ToLower(strings.TrimSpace(c.Targets.Obsidian.Mode))
 		if mode != "daily" && mode != "inbox" {
 			return fmt.Errorf("targets.obsidian.mode must be 'daily' or 'inbox', got %q", c.Targets.Obsidian.Mode)
 		}
+	}
+	return nil
+}
+
+// Save validates and atomically writes cfg to path in YAML format (0600 permissions).
+func Save(path string, cfg *Config) error {
+	cfg.applyDefaults(filepath.Dir(path))
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	raw, err := yaml.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("commit config: %w", err)
 	}
 	return nil
 }
@@ -353,9 +420,9 @@ server:
   bot_name: "Adlos Drop"
   poll_interval: "3s"
 
-# Optionale lokale Status- & QR-Pairing-Seite (nur lokal gebunden)
+# Lokale Setup-, Upload- & QR-Pairing-Oberfläche (standardmäßig nur lokal gebunden)
 web_ui:
-  enabled: false
+  enabled: true
   listen: "127.0.0.1:8787"
 
 security:
@@ -367,7 +434,7 @@ security:
   #   - "alice"
   #   - "bob"
 
-# Automatisches Smart-Routing (explizite Präfixe wie #paperless, #obsidian, #folder haben immer Vorrang)
+# Automatisches Smart-Routing (explizite Präfixe wie #paperless, #nextcloud, #obsidian, #folder/#lokal haben immer Vorrang)
 routing:
   documents_target: "paperless" # PDFs & Dokument-Fotos (.pdf, .jpg, .png, .heic, ...)
   text_target: "obsidian"       # Reine Textnachrichten
@@ -392,6 +459,18 @@ targets:
     # tag_map:
     #   steuer: 4
     #   rechnung: 7
+    timeout: "60s"
+
+  nextcloud:
+    enabled: false
+    url: "https://cloud.beispiel.de"
+    username: "benutzername"
+    app_password: "${NEXTCLOUD_APP_PASSWORD}"
+    folder: "Adlos-Drop"
+    organize_by_month: true
+    save_text_as_file: true
+    text_extension: ".txt"
+    per_user_subfolder: false
     timeout: "60s"
 
   folder:

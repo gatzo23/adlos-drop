@@ -239,3 +239,77 @@ func TestPaperlessBackendMock(t *testing.T) {
 		t.Fatalf("expected error for text-only drop to paperless")
 	}
 }
+
+func TestNextcloudBackendMock(t *testing.T) {
+	var mkcolPaths []string
+	var putPath string
+	var putBody []byte
+	var gotUser, gotPass string
+	var propfindCalled bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPass, _ = r.BasicAuth()
+		switch r.Method {
+		case "PROPFIND":
+			propfindCalled = true
+			if gotUser != "alice" || gotPass != "app-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusMultiStatus)
+		case "MKCOL":
+			mkcolPaths = append(mkcolPaths, r.URL.Path)
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodPut:
+			putPath = r.URL.Path
+			putBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	b := NewNextcloud(config.NextcloudConfig{
+		Enabled:         true,
+		URL:             srv.URL,
+		Username:        "alice",
+		AppPassword:     "app-secret",
+		Folder:          "Adlos-Drop",
+		OrganizeByMonth: true,
+		SaveTextAsFile:  true,
+		TextExtension:   ".txt",
+		Timeout:         "10s",
+	})
+
+	if err := b.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("Nextcloud HealthCheck: %v", err)
+	}
+	if !propfindCalled {
+		t.Fatalf("expected PROPFIND during HealthCheck")
+	}
+
+	ts := time.Date(2026, 12, 11, 9, 30, 0, 0, time.UTC)
+	res, err := b.Handle(context.Background(), DropItem{
+		SenderID:  "u1",
+		Timestamp: ts,
+		Filename:  "../../etc/vertrag.pdf",
+		FileData:  []byte("NEXTCLOUD-PDF"),
+	})
+	if err != nil {
+		t.Fatalf("Nextcloud Handle: %v", err)
+	}
+	if len(mkcolPaths) != 2 {
+		t.Errorf("expected 2 MKCOL calls (Adlos-Drop + 2026-12), got %v", mkcolPaths)
+	}
+	wantPath := "/remote.php/dav/files/alice/Adlos-Drop/2026-12/2026-12-11_093000_vertrag.pdf"
+	if putPath != wantPath {
+		t.Errorf("PUT path = %q, want %q", putPath, wantPath)
+	}
+	if string(putBody) != "NEXTCLOUD-PDF" {
+		t.Errorf("PUT body = %q, want NEXTCLOUD-PDF", string(putBody))
+	}
+	if !strings.Contains(res.Message, "Adlos-Drop/2026-12/2026-12-11_093000_vertrag.pdf") {
+		t.Errorf("unexpected confirmation message: %q", res.Message)
+	}
+}

@@ -21,10 +21,14 @@ type Decision struct {
 var targetAliases = map[string]string{
 	"paperless": "paperless",
 	"pl":        "paperless",
+	"nextcloud": "nextcloud",
+	"nc":        "nextcloud",
+	"cloud":     "nextcloud",
 	"obsidian":  "obsidian",
 	"obs":       "obsidian",
 	"vault":     "obsidian",
 	"folder":    "folder",
+	"lokal":     "folder",
 	"nas":       "folder",
 	"drop":      "folder",
 	"local":     "folder",
@@ -110,7 +114,7 @@ func (r *Router) Route(text, filename, userDefaultTarget string) (Decision, erro
 
 	// 4. Smart auto-routing by content type.
 	preferred := r.smartPreferredTarget(filename)
-	if chosen := r.pickFirstEnabled(preferred, normalizeTarget(r.cfg.DefaultTarget), "folder", "obsidian", "paperless"); chosen != "" {
+	if chosen := r.pickFirstEnabled(preferred, normalizeTarget(r.cfg.DefaultTarget), "folder", "nextcloud", "obsidian", "paperless"); chosen != "" {
 		dec.Targets = []string{chosen}
 		return dec, nil
 	}

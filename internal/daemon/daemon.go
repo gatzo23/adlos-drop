@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gatzo23/adlos-drop/internal/config"
@@ -17,6 +19,8 @@ import (
 	"github.com/gatzo23/adlos-drop/internal/updater"
 	"github.com/gatzo23/adlos-drop/internal/webui"
 )
+
+var allTargetOrder = []string{"folder", "nextcloud", "paperless", "obsidian"}
 
 // RelayAPI defines the PocketBase relay operations used by the daemon.
 type RelayAPI interface {
@@ -31,6 +35,7 @@ type RelayAPI interface {
 
 // Daemon orchestrates Adlos pairing, polling, decryption, routing, and backend delivery.
 type Daemon struct {
+	mu        sync.RWMutex
 	cfg       *config.Config
 	store     *state.Store
 	relay     RelayAPI
@@ -40,17 +45,18 @@ type Daemon struct {
 	startedAt time.Time
 }
 
-// New constructs a Daemon with all configured target backends.
-func New(cfg *config.Config, store *state.Store, relayClient RelayAPI, logger *log.Logger) *Daemon {
-	if logger == nil {
-		logger = log.Default()
-	}
-	backends := map[string]target.Backend{
+func buildBackends(cfg *config.Config) map[string]target.Backend {
+	return map[string]target.Backend{
 		"paperless": target.NewPaperless(cfg.Targets.Paperless),
+		"nextcloud": target.NewNextcloud(cfg.Targets.Nextcloud),
 		"folder":    target.NewFolder(cfg.Targets.Folder),
 		"obsidian":  target.NewObsidian(cfg.Targets.Obsidian),
 	}
-	return NewWithBackends(cfg, store, relayClient, backends, logger)
+}
+
+// New constructs a Daemon with all configured target backends.
+func New(cfg *config.Config, store *state.Store, relayClient RelayAPI, logger *log.Logger) *Daemon {
+	return NewWithBackends(cfg, store, relayClient, buildBackends(cfg), logger)
 }
 
 // NewWithBackends constructs a Daemon with custom target backends (handy for testing).
@@ -73,13 +79,127 @@ func NewWithBackends(cfg *config.Config, store *state.Store, relayClient RelayAP
 	}
 }
 
+// Config returns a shallow copy of the current configuration.
+func (d *Daemon) Config() *config.Config {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	cp := *d.cfg
+	return &cp
+}
+
+// ApplyConfig hot-reloads configuration, target backends, and routing rules without restart.
+func (d *Daemon) ApplyConfig(newCfg *config.Config) {
+	backends := buildBackends(newCfg)
+	enabled := make(map[string]bool, len(backends))
+	for name, b := range backends {
+		enabled[name] = b != nil && b.Enabled()
+	}
+	newRouter := router.New(newCfg.Routing, enabled)
+
+	d.mu.Lock()
+	d.cfg = newCfg
+	d.backends = backends
+	d.router = newRouter
+	d.mu.Unlock()
+
+	d.logger.Printf("Konfiguration aktualisiert. Aktive Ziele: %s", strings.Join(d.ActiveTargetNames(), ", "))
+}
+
+// TestTarget runs a live connectivity/writability check for a single candidate target config.
+func (d *Daemon) TestTarget(ctx context.Context, name string, candidate config.TargetsConfig) error {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "paperless":
+		if strings.TrimSpace(candidate.Paperless.URL) == "" || strings.TrimSpace(candidate.Paperless.APIToken) == "" {
+			return errors.New("Paperless-ngx URL und API-Token müssen ausgefüllt sein")
+		}
+		candidate.Paperless.Enabled = true
+		return target.NewPaperless(candidate.Paperless).HealthCheck(ctx)
+	case "nextcloud":
+		if strings.TrimSpace(candidate.Nextcloud.URL) == "" ||
+			strings.TrimSpace(candidate.Nextcloud.Username) == "" ||
+			strings.TrimSpace(candidate.Nextcloud.AppPassword) == "" {
+			return errors.New("Nextcloud URL, Benutzername und App-Passwort müssen ausgefüllt sein")
+		}
+		candidate.Nextcloud.Enabled = true
+		return target.NewNextcloud(candidate.Nextcloud).HealthCheck(ctx)
+	case "folder", "lokal":
+		if strings.TrimSpace(candidate.Folder.Path) == "" {
+			return errors.New("Lokaler Ordnerpfad muss ausgefüllt sein")
+		}
+		candidate.Folder.Enabled = true
+		return target.NewFolder(candidate.Folder).HealthCheck(ctx)
+	case "obsidian":
+		if strings.TrimSpace(candidate.Obsidian.VaultPath) == "" {
+			return errors.New("Obsidian Vault-Pfad muss ausgefüllt sein")
+		}
+		candidate.Obsidian.Enabled = true
+		return target.NewObsidian(candidate.Obsidian).HealthCheck(ctx)
+	default:
+		return fmt.Errorf("unbekanntes Ziel: %q", name)
+	}
+}
+
+// DeliverDirect delivers a drop directly from the local Web UI to one or more selected targets.
+func (d *Daemon) DeliverDirect(ctx context.Context, targetNames []string, item target.DropItem) ([]target.Result, error) {
+	if len(targetNames) == 0 {
+		return nil, errors.New("bitte mindestens ein Ziel auswählen")
+	}
+	if item.Timestamp.IsZero() {
+		item.Timestamp = time.Now()
+	}
+
+	d.mu.RLock()
+	backends := d.backends
+	d.mu.RUnlock()
+
+	var results []target.Result
+	var errs []string
+
+	for _, rawName := range targetNames {
+		name := strings.ToLower(strings.TrimSpace(rawName))
+		b := backends[name]
+		if b == nil || !b.Enabled() {
+			errs = append(errs, fmt.Sprintf("%s: nicht aktiviert", name))
+			continue
+		}
+		res, err := b.Handle(ctx, item)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
+			_ = d.store.RecordDrop(state.DropRecord{
+				Timestamp: item.Timestamp,
+				Sender:    item.SenderName,
+				Target:    name,
+				Summary:   summarizeItem(item),
+				Status:    "Fehler",
+			})
+			continue
+		}
+		results = append(results, res)
+		_ = d.store.RecordDrop(state.DropRecord{
+			Timestamp: item.Timestamp,
+			Sender:    item.SenderName,
+			Target:    res.Target,
+			Summary:   res.Summary,
+			Status:    "OK",
+		})
+	}
+
+	if len(errs) > 0 {
+		return results, errors.New(strings.Join(errs, "; "))
+	}
+	return results, nil
+}
+
 // QRPayload returns the Adlos contact QR payload for this daemon instance.
 func (d *Daemon) QRPayload() protocol.QRPayload {
-	return protocol.NewQRPayload(d.store.BotID(), d.cfg.Server.BotName, d.cfg.Server.URL)
+	cfg := d.Config()
+	return protocol.NewQRPayload(d.store.BotID(), cfg.Server.BotName, cfg.Server.URL)
 }
 
 // ActiveTargetNames returns the sorted list of enabled target names.
 func (d *Daemon) ActiveTargetNames() []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	var names []string
 	for name, b := range d.backends {
 		if b != nil && b.Enabled() {
@@ -92,21 +212,22 @@ func (d *Daemon) ActiveTargetNames() []string {
 
 // StatusSnapshot returns a read-only status snapshot for the optional web UI.
 func (d *Daemon) StatusSnapshot(pairingActive bool) webui.StatusSnapshot {
+	cfg := d.Config()
 	return webui.StatusSnapshot{
-		BotName:       d.cfg.Server.BotName,
+		BotName:       cfg.Server.BotName,
 		BotID:         d.store.BotID(),
-		RelayURL:      d.cfg.Server.URL,
+		RelayURL:      cfg.Server.URL,
 		PairingActive: pairingActive,
 		PeerCount:     d.store.PeerCount(),
 		ActiveTargets: d.ActiveTargetNames(),
-		RecentDrops:   d.store.RecentDrops(5),
+		RecentDrops:   d.store.RecentDrops(10),
 		Uptime:        time.Since(d.startedAt).Round(time.Second).String(),
 	}
 }
 
 // Pair waits until a valid handshake is received and processed, or ctx is canceled.
 func (d *Daemon) Pair(ctx context.Context) (*state.Peer, error) {
-	ticker := time.NewTicker(d.cfg.PollDuration())
+	ticker := time.NewTicker(d.Config().PollDuration())
 	defer ticker.Stop()
 
 	for {
@@ -127,11 +248,12 @@ func (d *Daemon) Pair(ctx context.Context) (*state.Peer, error) {
 
 // Run starts the main polling loop until ctx is canceled.
 func (d *Daemon) Run(ctx context.Context, allowPairFlag bool) error {
-	ticker := time.NewTicker(d.cfg.PollDuration())
+	cfg := d.Config()
+	ticker := time.NewTicker(cfg.PollDuration())
 	defer ticker.Stop()
 
 	d.logger.Printf("adlos-drop gestartet (Bot-ID: %s, Relay: %s, Ziele: %s)",
-		d.store.BotID(), d.cfg.Server.URL, strings.Join(d.ActiveTargetNames(), ", "))
+		d.store.BotID(), cfg.Server.URL, strings.Join(d.ActiveTargetNames(), ", "))
 
 	for {
 		d.Tick(ctx, allowPairFlag)
@@ -147,7 +269,8 @@ func (d *Daemon) Run(ctx context.Context, allowPairFlag bool) error {
 
 // Tick executes one polling cycle for handshakes (when allowed) and room messages.
 func (d *Daemon) Tick(ctx context.Context, allowPairFlag bool) {
-	allowPairing := allowPairFlag || (d.cfg.Security.AllowInitialPairing && d.store.PeerCount() == 0)
+	cfg := d.Config()
+	allowPairing := allowPairFlag || (cfg.Security.AllowInitialPairing && d.store.PeerCount() == 0)
 	if allowPairing {
 		if _, err := d.PollHandshakes(ctx, true); err != nil {
 			d.logger.Printf("Handshake-Fehler: %v", err)
@@ -168,6 +291,7 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 		return nil, err
 	}
 
+	cfg := d.Config()
 	botID := d.store.BotID()
 	var paired []state.Peer
 
@@ -186,7 +310,7 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 		if senderName == "" {
 			senderName = strings.TrimSpace(rec.Sender)
 		}
-		if !d.cfg.IsSenderAllowed(hs.SenderID, senderName) {
+		if !cfg.IsSenderAllowed(hs.SenderID, senderName) {
 			d.logger.Printf("Handshake von %q (%s) abgelehnt: nicht in allowed_senders", senderName, hs.SenderID)
 			continue
 		}
@@ -205,14 +329,13 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 
 		confirmMsg := fmt.Sprintf(
 			"✅ Gekoppelt mit %s!\nAktive Ziele: %s\nSende Dateien, Fotos, Sprachnotizen oder Text. Tippe /help für Befehle.",
-			d.cfg.Server.BotName,
+			cfg.Server.BotName,
 			strings.Join(d.ActiveTargetNames(), ", "),
 		)
 		if err := d.sendEncryptedReply(ctx, peer, confirmMsg); err != nil {
 			d.logger.Printf("Bestätigung an %s fehlgeschlagen: %v", peer.SenderName, err)
 		}
 
-		// Delete handshake record from relay after local persistence.
 		if err := d.relay.DeleteMessage(ctx, rec.ID); err != nil {
 			d.logger.Printf("Handshake-Record %s konnte nicht vom Relay gelöscht werden: %v", rec.ID, err)
 		}
@@ -234,18 +357,19 @@ func (d *Daemon) PollMessages(ctx context.Context) error {
 		return err
 	}
 
+	cfg := d.Config()
 	for _, rec := range records {
 		if rec.Type == "handshake" {
 			continue
 		}
-		if d.isOwnRecord(rec) {
+		if d.isOwnRecord(cfg, rec) {
 			continue
 		}
 		peer, ok := d.store.PeerByRoom(rec.Room)
 		if !ok {
 			continue
 		}
-		if !d.cfg.IsSenderAllowed(peer.SenderID, peer.SenderName) {
+		if !cfg.IsSenderAllowed(peer.SenderID, peer.SenderName) {
 			d.logger.Printf("Nachricht %s von %s ignoriert (nicht in Allowlist)", rec.ID, peer.SenderID)
 			continue
 		}
@@ -254,11 +378,11 @@ func (d *Daemon) PollMessages(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) isOwnRecord(rec relay.Record) bool {
+func (d *Daemon) isOwnRecord(cfg *config.Config, rec relay.Record) bool {
 	if d.store.IsSent(rec.ID) {
 		return true
 	}
-	if rec.Sender == d.cfg.Server.BotName || rec.Sender == d.store.BotID() {
+	if rec.Sender == cfg.Server.BotName || rec.Sender == d.store.BotID() {
 		return true
 	}
 	return false
@@ -300,8 +424,14 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 		return
 	}
 
-	userCfg, _ := d.cfg.UserFor(peer.SenderID, peer.SenderName)
-	dec, routeErr := d.router.Route(decryptedText, rec.File, userCfg.DefaultTarget)
+	d.mu.RLock()
+	cfg := d.cfg
+	rt := d.router
+	backends := d.backends
+	d.mu.RUnlock()
+
+	userCfg, _ := cfg.UserFor(peer.SenderID, peer.SenderName)
+	dec, routeErr := rt.Route(decryptedText, rec.File, userCfg.DefaultTarget)
 	if routeErr != nil {
 		_ = d.sendEncryptedReply(ctx, peer, "⚠️ "+routeErr.Error())
 		_ = d.relay.DeleteMessage(ctx, rec.ID)
@@ -336,7 +466,7 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	allSucceeded := true
 
 	for _, targetName := range dec.Targets {
-		backend := d.backends[targetName]
+		backend := backends[targetName]
 		if backend == nil || !backend.Enabled() {
 			allSucceeded = false
 			replies = append(replies, fmt.Sprintf("⚠️ Ziel %q ist nicht verfügbar.", targetName))
@@ -372,8 +502,6 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 		}
 	}
 
-	// Delete the record from the PocketBase relay once all targets succeeded
-	// so no user data remains on the relay server.
 	if allSucceeded {
 		if err := d.relay.DeleteMessage(ctx, rec.ID); err != nil {
 			d.logger.Printf("Record %s konnte nicht vom Relay gelöscht werden: %v", rec.ID, err)
@@ -382,18 +510,23 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 }
 
 func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
+	d.mu.RLock()
+	cfg := d.cfg
+	backends := d.backends
+	d.mu.RUnlock()
+
 	switch cmd {
 	case "/help":
 		return strings.Join([]string{
 			"📖 *Adlos Drop Hilfe*",
 			"• Sende einfach Fotos, PDFs, Dateien, Sprachnotizen oder Text.",
-			"• Explizite Zielwahl per Hashtag: #paperless, #obsidian, #folder",
+			"• Explizite Zielwahl per Hashtag: #paperless, #nextcloud, #obsidian, #lokal (bzw. #folder)",
 			"• Beispiel: `#paperless #steuer Rechnung Handwerker` (mit Foto/PDF)",
 			"",
 			"Befehle:",
 			"• `/help` – Diese Hilfe",
 			"• `/targets` – Aktive Ziele & Routing-Regeln",
-			"• `/status` – Verbindung zu Paperless, Ordnern & Vault testen",
+			"• `/status` – Verbindung zu Paperless, Nextcloud, Ordnern & Vault testen",
 			"• `/update` – Auf neue `adlos-drop`-Version auf GitHub prüfen",
 			"• `/recent` – Letzte 5 verarbeitete Drops anzeigen",
 		}, "\n")
@@ -401,8 +534,8 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 	case "/targets":
 		var lines []string
 		lines = append(lines, "🎯 *Konfigurierte Ziele:*")
-		for _, name := range []string{"paperless", "folder", "obsidian"} {
-			b := d.backends[name]
+		for _, name := range allTargetOrder {
+			b := backends[name]
 			if b != nil && b.Enabled() {
 				lines = append(lines, fmt.Sprintf("• ✅ %s (aktiv)", name))
 			} else {
@@ -410,7 +543,7 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 			}
 		}
 		lines = append(lines, fmt.Sprintf("\nSmart-Routing: Dokumente → %s | Text → %s | Medien → %s",
-			d.cfg.Routing.DocumentsTarget, d.cfg.Routing.TextTarget, d.cfg.Routing.MediaTarget))
+			cfg.Routing.DocumentsTarget, cfg.Routing.TextTarget, cfg.Routing.MediaTarget))
 		return strings.Join(lines, "\n")
 
 	case "/status":
@@ -418,12 +551,12 @@ func (d *Daemon) handleCommand(ctx context.Context, cmd string) string {
 		lines = append(lines, fmt.Sprintf("🩺 *Adlos Drop Status* (Uptime: %s, Gekoppelte Geräte: %d)",
 			time.Since(d.startedAt).Round(time.Second), d.store.PeerCount()))
 		if err := d.relay.HealthCheck(ctx); err != nil {
-			lines = append(lines, fmt.Sprintf("• ❌ Relay (%s): %v", d.cfg.Server.URL, err))
+			lines = append(lines, fmt.Sprintf("• ❌ Relay (%s): %v", cfg.Server.URL, err))
 		} else {
-			lines = append(lines, fmt.Sprintf("• ✅ Relay (%s): erreichbar", d.cfg.Server.URL))
+			lines = append(lines, fmt.Sprintf("• ✅ Relay (%s): erreichbar", cfg.Server.URL))
 		}
-		for _, name := range []string{"paperless", "folder", "obsidian"} {
-			b := d.backends[name]
+		for _, name := range allTargetOrder {
+			b := backends[name]
 			if b == nil || !b.Enabled() {
 				lines = append(lines, fmt.Sprintf("• ⚪ %s: deaktiviert", name))
 				continue
@@ -480,7 +613,7 @@ func (d *Daemon) sendEncryptedReply(ctx context.Context, peer state.Peer, plaint
 	}
 	rec, err := d.relay.CreateMessage(ctx, relay.CreateMessageRequest{
 		Room:   peer.RoomID,
-		Sender: d.cfg.Server.BotName,
+		Sender: d.Config().Server.BotName,
 		Type:   "text",
 		Text:   encrypted,
 	})

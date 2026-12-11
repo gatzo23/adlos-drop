@@ -7,11 +7,12 @@ services:
     environment:
       TZ: Europe/Berlin
       PAPERLESS_API_TOKEN: "${PAPERLESS_API_TOKEN:-}"
+      NEXTCLOUD_APP_PASSWORD: "${NEXTCLOUD_APP_PASSWORD:-}"
     volumes:
       - ./config:/config
       - ./drops:/drops
       - ./obsidian-vault:/obsidian
-    # Optional: lokale Status-/QR-Seite nur auf localhost erreichbar machen
+    # Setup-Wizard, Upload-UI & QR-Code (bei Bedarf für LAN z. B. "8787:8787")
     ports:
       - "127.0.0.1:8787:8787"
-    command: ["run", "--config", "/config/config.yaml"]
+    command: ["run", "--config", "/config/config.yaml", "--web", "--listen", "0.0.0.0:8787"]

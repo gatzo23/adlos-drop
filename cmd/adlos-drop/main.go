@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/gatzo23/adlos-drop/internal/config"
 	"github.com/gatzo23/adlos-drop/internal/daemon"
+	"github.com/gatzo23/adlos-drop/internal/protocol"
 	"github.com/gatzo23/adlos-drop/internal/qr"
 	"github.com/gatzo23/adlos-drop/internal/relay"
 	"github.com/gatzo23/adlos-drop/internal/state"
+	"github.com/gatzo23/adlos-drop/internal/target"
 	"github.com/gatzo23/adlos-drop/internal/webui"
 )
 
@@ -23,6 +26,40 @@ var (
 	Commit    = "none"
 	BuildDate = "unknown"
 )
+
+type uiController struct {
+	cfgPath         string
+	daemon          *daemon.Daemon
+	pairingActiveFn func() bool
+}
+
+func (u *uiController) QRPayload() protocol.QRPayload {
+	return u.daemon.QRPayload()
+}
+
+func (u *uiController) StatusSnapshot() webui.StatusSnapshot {
+	return u.daemon.StatusSnapshot(u.pairingActiveFn())
+}
+
+func (u *uiController) Config() *config.Config {
+	return u.daemon.Config()
+}
+
+func (u *uiController) SaveConfig(cfg *config.Config) error {
+	if err := config.Save(u.cfgPath, cfg); err != nil {
+		return err
+	}
+	u.daemon.ApplyConfig(cfg)
+	return nil
+}
+
+func (u *uiController) TestTarget(ctx context.Context, name string, candidate config.TargetsConfig) error {
+	return u.daemon.TestTarget(ctx, name, candidate)
+}
+
+func (u *uiController) DeliverDirect(ctx context.Context, targetNames []string, item target.DropItem) ([]target.Result, error) {
+	return u.daemon.DeliverDirect(ctx, targetNames, item)
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -65,7 +102,7 @@ func printUsage() {
 Verwendung:
   adlos-drop init [Optionen]     Erstellt eine Beispiel-config.yaml
   adlos-drop pair [Optionen]     Zeigt den Kopplungs-QR-Code an und koppelt ein Adlos-Gerät
-  adlos-drop run  [Optionen]     Startet den Empfangs-Daemon
+  adlos-drop run  [Optionen]     Startet den Empfangs-Daemon + lokale Setup-/Upload-Web-UI
   adlos-drop version             Zeigt die Version an
 
 Standard-Konfigurationspfad auf diesem System:
@@ -86,9 +123,8 @@ func runInit(args []string) error {
 	}
 	fmt.Printf("✅ Beispiel-Konfiguration erstellt: %s\n", *cfgPath)
 	fmt.Println("Nächste Schritte:")
-	fmt.Println("  1. Passe Ziele (Paperless-ngx, Ordner, Obsidian) in der config.yaml an.")
-	fmt.Println("  2. Starte 'adlos-drop pair' und scanne den QR-Code im Adlos Messenger.")
-	fmt.Println("  3. Starte 'adlos-drop run'.")
+	fmt.Println("  1. Starte 'adlos-drop run' und öffne http://127.0.0.1:8787 im Browser, um Plattformen (Lokal, Nextcloud, Paperless-ngx, Obsidian) einzurichten.")
+	fmt.Println("  2. Oder kopple direkt im Terminal mit 'adlos-drop pair'.")
 	return nil
 }
 
@@ -101,11 +137,10 @@ func runPair(args []string) error {
 		return err
 	}
 
-	cfg, store, d, err := loadRuntime(*cfgPath)
+	cfg, _, d, err := loadRuntime(*cfgPath, true)
 	if err != nil {
 		return err
 	}
-	_ = store
 
 	payload := d.QRPayload()
 	asciiQR, err := qr.RenderTerminal(payload)
@@ -121,13 +156,16 @@ func runPair(args []string) error {
 		if *listenFlag != "" {
 			addr = *listenFlag
 		}
-		srv := webui.New(addr, d.QRPayload, func() webui.StatusSnapshot {
-			return d.StatusSnapshot(true)
-		})
+		ctrl := &uiController{
+			cfgPath:         *cfgPath,
+			daemon:          d,
+			pairingActiveFn: func() bool { return true },
+		}
+		srv := webui.New(addr, ctrl)
 		if url, err := srv.Start(ctx); err != nil {
 			log.Printf("Warnung: lokale QR-Webseite konnte nicht gestartet werden: %v", err)
 		} else {
-			fmt.Printf("🌐 Lokale QR-Seite verfügbar unter: %s\n\n", url)
+			fmt.Printf("🌐 Lokale Setup- & QR-Seite verfügbar unter: %s\n\n", url)
 		}
 	}
 
@@ -151,12 +189,13 @@ func runDaemon(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultConfigPath(), "Pfad zur config.yaml")
 	allowPair := fs.Bool("pair", false, "Neue Kopplungen auch während des Daemon-Betriebs zulassen")
-	webFlag := fs.Bool("web", false, "Optionale lokale Status-/QR-Webseite starten")
+	webFlag := fs.Bool("web", false, "Lokale Setup-/Upload-Web-UI erzwingen")
+	listenFlag := fs.String("listen", "", "Listen-Adresse für die lokale Web-UI überschreiben (z. B. 0.0.0.0:8787)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	cfg, store, d, err := loadRuntime(*cfgPath)
+	cfg, store, d, err := loadRuntime(*cfgPath, true)
 	if err != nil {
 		return err
 	}
@@ -173,21 +212,38 @@ func runDaemon(args []string) error {
 	}
 
 	if *webFlag || cfg.WebUI.Enabled {
-		srv := webui.New(cfg.WebUI.Listen, d.QRPayload, func() webui.StatusSnapshot {
-			isPair := *allowPair || (cfg.Security.AllowInitialPairing && store.PeerCount() == 0)
-			return d.StatusSnapshot(isPair)
-		})
+		addr := cfg.WebUI.Listen
+		if *listenFlag != "" {
+			addr = *listenFlag
+		}
+		ctrl := &uiController{
+			cfgPath: *cfgPath,
+			daemon:  d,
+			pairingActiveFn: func() bool {
+				cur := d.Config()
+				return *allowPair || (cur.Security.AllowInitialPairing && store.PeerCount() == 0)
+			},
+		}
+		srv := webui.New(addr, ctrl)
 		if url, err := srv.Start(ctx); err != nil {
-			log.Printf("Warnung: lokale Status-Seite konnte nicht gestartet werden: %v", err)
+			log.Printf("Warnung: lokale Web-UI konnte nicht gestartet werden: %v", err)
 		} else {
-			log.Printf("Lokale Status-Seite aktiv unter %s", url)
+			log.Printf("🌐 Setup- & Upload-Oberfläche aktiv unter %s", url)
 		}
 	}
 
 	return d.Run(ctx, *allowPair)
 }
 
-func loadRuntime(cfgPath string) (*config.Config, *state.Store, *daemon.Daemon, error) {
+func loadRuntime(cfgPath string, autoInit bool) (*config.Config, *state.Store, *daemon.Daemon, error) {
+	if autoInit {
+		if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
+			if writeErr := config.WriteExample(cfgPath, false); writeErr != nil {
+				return nil, nil, nil, writeErr
+			}
+			log.Printf("Neue Standard-Konfiguration angelegt: %s", cfgPath)
+		}
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, nil, nil, err
