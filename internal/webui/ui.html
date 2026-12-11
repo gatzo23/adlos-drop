@@ -369,6 +369,8 @@
         <p class="muted">QR-Code in der Adlos-App unter „Kontakt hinzufügen“ scannen:</p>
         <img src="/qr.png" alt="Adlos Pairing QR Code" width="260" height="260">
         <p class="muted" id="pair-meta"></p>
+        <button type="button" class="btn btn-secondary" onclick="enablePairing()">🔓 Pairing-Modus für 5 Min. aktivieren</button>
+        <div id="pair-result" class="alert hidden"></div>
       </div>
 
       <div class="card">
@@ -630,6 +632,18 @@
         showAlert(box, false, '❌ ' + (data.error || 'Upload fehlgeschlagen') + extra);
       }
     });
+
+    async function enablePairing() {
+      const box = document.getElementById('pair-result');
+      const res = await fetch('/api/pairing/enable', { method: 'POST' });
+      const data = await res.json();
+      if (data.ok) {
+        showAlert(box, true, '✅ ' + data.message);
+        await loadStatus();
+      } else {
+        showAlert(box, false, '❌ Fehler beim Aktivieren des Pairing-Modus');
+      }
+    }
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

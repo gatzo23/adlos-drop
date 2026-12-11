@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gatzo23/adlos-drop/internal/config"
 	"github.com/gatzo23/adlos-drop/internal/protocol"
@@ -62,6 +63,8 @@ func (f *fakeController) DeliverDirect(_ context.Context, targetNames []string, 
 	}
 	return out, nil
 }
+
+func (f *fakeController) EnablePairing(_ time.Duration) {}
 
 func TestWebUIConfigSecretMaskingAndUpload(t *testing.T) {
 	cfg := config.Default()

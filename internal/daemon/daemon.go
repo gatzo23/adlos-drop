@@ -35,14 +35,15 @@ type RelayAPI interface {
 
 // Daemon orchestrates Adlos pairing, polling, decryption, routing, and backend delivery.
 type Daemon struct {
-	mu        sync.RWMutex
-	cfg       *config.Config
-	store     *state.Store
-	relay     RelayAPI
-	router    *router.Router
-	backends  map[string]target.Backend
-	logger    *log.Logger
-	startedAt time.Time
+	mu           sync.RWMutex
+	cfg          *config.Config
+	store        *state.Store
+	relay        RelayAPI
+	router       *router.Router
+	backends     map[string]target.Backend
+	logger       *log.Logger
+	startedAt    time.Time
+	pairingUntil time.Time
 }
 
 func buildBackends(cfg *config.Config) map[string]target.Backend {
@@ -278,14 +279,33 @@ func (d *Daemon) Run(ctx context.Context, allowPairFlag bool) error {
 	}
 }
 
-// Tick executes one polling cycle for handshakes (when allowed) and room messages.
+// EnablePairing temporarily enables pairing mode for new devices for the given duration.
+func (d *Daemon) EnablePairing(dur time.Duration) {
+	if dur <= 0 {
+		dur = 5 * time.Minute
+	}
+	d.mu.Lock()
+	d.pairingUntil = time.Now().Add(dur)
+	d.mu.Unlock()
+	d.logger.Printf("Pairing-Modus für %s aktiviert.", dur.Round(time.Second))
+}
+
+// IsPairingActive reports whether pairing for new unknown devices is currently active.
+func (d *Daemon) IsPairingActive(allowPairFlag bool) bool {
+	d.mu.RLock()
+	cfg := d.cfg
+	until := d.pairingUntil
+	d.mu.RUnlock()
+	return allowPairFlag || time.Now().Before(until) || (cfg.Security.AllowInitialPairing && d.store.PeerCount() == 0)
+}
+
+// Tick executes one polling cycle for handshakes and room messages.
 func (d *Daemon) Tick(ctx context.Context, allowPairFlag bool) {
-	cfg := d.Config()
-	allowPairing := allowPairFlag || (cfg.Security.AllowInitialPairing && d.store.PeerCount() == 0)
-	if allowPairing {
-		if _, err := d.PollHandshakes(ctx, true); err != nil {
-			d.logger.Printf("Handshake-Fehler: %s", protocol.RedactRelayError(err))
-		}
+	allowNewPeers := d.IsPairingActive(allowPairFlag)
+	// Always poll handshakes: new unknown peers are only accepted when allowNewPeers is true,
+	// while already-paired (allowlisted) peers may re-pair (key rotation / re-added contact).
+	if _, err := d.PollHandshakes(ctx, allowNewPeers); err != nil {
+		d.logger.Printf("Handshake-Fehler: %s", protocol.RedactRelayError(err))
 	}
 	if err := d.PollMessages(ctx); err != nil {
 		d.logger.Printf("Nachrichten-Abruf fehlgeschlagen: %s", protocol.RedactRelayError(err))
@@ -293,8 +313,9 @@ func (d *Daemon) Tick(ctx context.Context, allowPairFlag bool) {
 }
 
 // PollHandshakes fetches and processes pending handshakes addressed to this bot.
-func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state.Peer, error) {
-	if !allowPairing {
+// When allowNewPeers is false, only already-paired peers may re-pair (e.g. after re-scanning the QR code).
+func (d *Daemon) PollHandshakes(ctx context.Context, allowNewPeers bool) ([]state.Peer, error) {
+	if !allowNewPeers && d.store.PeerCount() == 0 {
 		return nil, nil
 	}
 	records, err := d.currentRelay().ListHandshakes(ctx)
@@ -328,6 +349,10 @@ func (d *Daemon) PollHandshakes(ctx context.Context, allowPairing bool) ([]state
 
 		canonicalRoom := protocol.DeriveRoomID(hs.SenderID, botID)
 		existing, alreadyPaired := d.store.PeerBySender(hs.SenderID)
+		if !alreadyPaired && !allowNewPeers {
+			d.logger.Printf("Neuer Handshake von %q (%s) ignoriert: Pairing-Modus nicht aktiv", senderName, hs.SenderID)
+			continue
+		}
 		isDuplicateAltHandshake := alreadyPaired && existing.RoomKey == hs.RoomKey
 
 		peer := state.Peer{
@@ -415,7 +440,15 @@ func (d *Daemon) processRecord(ctx context.Context, peer state.Peer, rec relay.R
 	if strings.TrimSpace(rec.Text) != "" {
 		decryptedText, err = protocol.DecryptText(rec.Text, roomKey)
 		if err != nil {
-			d.logger.Printf("Entschlüsselung Text (Record %s) fehlgeschlagen: %v", rec.ID, err)
+			// If there is no file and text is not in <iv>:<ct> format (e.g. Adlos JSON/control/unpair record),
+			// clean it up from the relay so it neither loops forever nor breaks re-pairing.
+			trimmedText := strings.TrimSpace(rec.Text)
+			if strings.TrimSpace(rec.File) == "" && (strings.Count(trimmedText, ":") != 1 || strings.HasPrefix(trimmedText, "{")) {
+				d.logger.Printf("Nicht-verschlüsselter Steuer-Record %s (type=%q) vom Relay bereinigt.", rec.ID, rec.Type)
+				_ = d.currentRelay().DeleteMessage(ctx, rec.ID)
+				return
+			}
+			d.logger.Printf("Entschlüsselung Text (Record %s, type=%q) fehlgeschlagen: %v", rec.ID, rec.Type, err)
 			return
 		}
 	}

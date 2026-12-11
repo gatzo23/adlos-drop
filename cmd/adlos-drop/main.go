@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gatzo23/adlos-drop/internal/config"
 	"github.com/gatzo23/adlos-drop/internal/daemon"
@@ -59,6 +60,10 @@ func (u *uiController) TestTarget(ctx context.Context, name string, candidate co
 
 func (u *uiController) DeliverDirect(ctx context.Context, targetNames []string, item target.DropItem) ([]target.Result, error) {
 	return u.daemon.DeliverDirect(ctx, targetNames, item)
+}
+
+func (u *uiController) EnablePairing(dur time.Duration) {
+	u.daemon.EnablePairing(dur)
 }
 
 func main() {
@@ -218,8 +223,7 @@ func runDaemon(args []string) error {
 			cfgPath: *cfgPath,
 			daemon:  d,
 			pairingActiveFn: func() bool {
-				cur := d.Config()
-				return *allowPair || (cur.Security.AllowInitialPairing && store.PeerCount() == 0)
+				return d.IsPairingActive(*allowPair)
 			},
 		}
 		srv := webui.New(addr, ctrl)

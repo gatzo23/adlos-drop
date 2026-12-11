@@ -43,6 +43,7 @@ type Controller interface {
 	SaveConfig(cfg *config.Config) error
 	TestTarget(ctx context.Context, name string, candidate config.TargetsConfig) error
 	DeliverDirect(ctx context.Context, targetNames []string, item target.DropItem) ([]target.Result, error)
+	EnablePairing(dur time.Duration)
 }
 
 // Server serves the interactive local Setup Wizard, direct uploader, and QR pairing page.
@@ -66,6 +67,7 @@ func New(listenAddr string, ctrl Controller) *Server {
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/test-target", s.handleTestTarget)
 	mux.HandleFunc("/api/upload", s.handleUpload)
+	mux.HandleFunc("/api/pairing/enable", s.handleEnablePairing)
 
 	s.handler = mux
 	s.httpServer = &http.Server{
@@ -124,6 +126,18 @@ func (s *Server) handleQR(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleStatusJSON(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.ctrl.StatusSnapshot())
+}
+
+func (s *Server) handleEnablePairing(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.ctrl.EnablePairing(5 * time.Minute)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "Pairing-Modus für 5 Minuten aktiviert. Du kannst den QR-Code jetzt im Adlos Messenger scannen.",
+	})
 }
 
 // configDTO is the JSON shape exchanged with the Setup Wizard UI.
