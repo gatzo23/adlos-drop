@@ -47,26 +47,61 @@ func TestDeriveRoomID(t *testing.T) {
 }
 
 func TestQRPayload(t *testing.T) {
-	p := NewQRPayload("drop_123", "Adlos Drop", "https://your-pocketbase.example.com/")
+	encKey, err := GenerateRoomKey()
+	if err != nil {
+		t.Fatalf("GenerateRoomKey: %v", err)
+	}
+	p := NewQRPayload("adlos_drop_bot", "Adlos Drop", "https://your-pocketbase.example.com/", encKey)
 	raw, err := p.MarshalJSONString()
 	if err != nil {
 		t.Fatalf("MarshalJSONString: %v", err)
 	}
-	var parsed map[string]string
+	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		t.Fatalf("unmarshal qr json: %v", err)
 	}
-	if parsed["action"] != "adlos_contact" {
-		t.Errorf("action = %q, want adlos_contact", parsed["action"])
+	if parsed["action"] != "adlos_bot" {
+		t.Errorf("action = %v, want adlos_bot", parsed["action"])
 	}
-	if parsed["id"] != "drop_123" {
-		t.Errorf("id = %q, want drop_123", parsed["id"])
+	if parsed["id"] != "adlos_drop_bot" {
+		t.Errorf("id = %v, want adlos_drop_bot", parsed["id"])
 	}
 	if parsed["name"] != "Adlos Drop" {
-		t.Errorf("name = %q, want Adlos Drop", parsed["name"])
+		t.Errorf("name = %v, want Adlos Drop", parsed["name"])
 	}
-	if parsed["server"] != "https://your-pocketbase.example.com" {
-		t.Errorf("server = %q, want https://your-pocketbase.example.com", parsed["server"])
+	if parsed["home_server"] != "https://your-pocketbase.example.com" {
+		t.Errorf("home_server = %v, want https://your-pocketbase.example.com", parsed["home_server"])
+	}
+	if parsed["encryption_key"] != encKey {
+		t.Errorf("encryption_key = %v, want %s", parsed["encryption_key"], encKey)
+	}
+	if parsed["group_only"] != true {
+		t.Errorf("group_only = %v, want true", parsed["group_only"])
+	}
+}
+
+func TestParseGroupInvite(t *testing.T) {
+	gKey, err := GenerateRoomKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := `{"action":"adlos_group","id":"g_abc1234567890","name":"Steuer 2026","group_key":"` + gKey + `","home_server":"https://pb.example.com/","invited_by":"Kai"}`
+	inv, err := ParseGroupInvite(valid)
+	if err != nil {
+		t.Fatalf("ParseGroupInvite valid: %v", err)
+	}
+	if inv.ID != "g_abc1234567890" || inv.Name != "Steuer 2026" || inv.HomeServer != "https://pb.example.com" || inv.InvitedBy != "Kai" {
+		t.Fatalf("unexpected parsed invite: %+v", inv)
+	}
+
+	if _, err := ParseGroupInvite(`{"action":"other","id":"g_1","group_key":"` + gKey + `"}`); err == nil {
+		t.Fatalf("expected error for wrong action")
+	}
+	if _, err := ParseGroupInvite(`{"action":"adlos_group","id":"","group_key":"` + gKey + `"}`); err == nil {
+		t.Fatalf("expected error for empty id")
+	}
+	if _, err := ParseGroupInvite(`{"action":"adlos_group","id":"g_1","group_key":"too_short"}`); err == nil {
+		t.Fatalf("expected error for invalid group_key")
 	}
 }
 

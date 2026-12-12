@@ -313,6 +313,39 @@
           </div>
         </div>
 
+        <!-- KI-INTEGRATION -->
+        <div class="platform-card">
+          <h3>🤖 Direkte KI-API-Anbindung (Dokument-Benennung, /add &amp; /ai)</h3>
+          <p class="muted" style="margin:0.35rem 0 0.75rem;">
+            Konfiguriere einen direkten KI-Provider (alternativ per Umgebungsvariablen <code>AI_PROVIDER</code>, <code>AI_API_KEY</code>, <code>AI_MODEL</code>, <code>AI_BASE_URL</code>):
+          </p>
+          <div class="row">
+            <div class="field">
+              <label for="ai-provider">Provider</label>
+              <select id="ai-provider">
+                <option value="">(deaktiviert / nur Env)</option>
+                <option value="openai">OpenAI / Kompatibel (OpenRouter, Ollama, Azure, vLLM)</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="anthropic">Anthropic Claude</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ai-model">Modell (optional)</label>
+              <input id="ai-model" type="text" placeholder="z. B. gpt-4o-mini, gemini-3.5-flash-lite, claude-sonnet-4-20250514">
+            </div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="ai-key">API-Key <span id="ai-key-hint" class="muted"></span></label>
+              <input id="ai-key" type="password" placeholder="API-Key des gewählten Anbieters">
+            </div>
+            <div class="field">
+              <label for="ai-base-url">Base-URL (optional, z. B. Ollama / OpenRouter)</label>
+              <input id="ai-base-url" type="url" placeholder="z. B. http://localhost:11434/v1">
+            </div>
+          </div>
+        </div>
+
         <!-- RELAY SERVER (OPTIONAL CUSTOM) -->
         <div class="platform-card">
           <h3>🌐 Relay-Server (optional)</h3>
@@ -365,12 +398,20 @@
     <!-- TAB 3: PAIRING & RECENT -->
     <section id="tab-pair" class="panel">
       <div class="card qr-wrap">
-        <h2>Mit Adlos Messenger koppeln</h2>
-        <p class="muted">QR-Code in der Adlos-App unter „Kontakt hinzufügen“ scannen:</p>
-        <img src="/qr.png" alt="Adlos Pairing QR Code" width="260" height="260">
+        <h2>Adlos Drop Bot hinzufügen (Gruppen-Räume)</h2>
+        <p class="muted">QR-Code im Adlos Messenger scannen. Der Bot erscheint danach als auswählbares Gruppenmitglied (<code>group_only: true</code>) beim Erstellen oder Bearbeiten von Gruppen:</p>
+        <img src="/qr.png" alt="Adlos Bot QR Code" width="260" height="260">
         <p class="muted" id="pair-meta"></p>
         <button type="button" class="btn btn-secondary" onclick="enablePairing()">🔓 Pairing-Modus für 5 Min. aktivieren</button>
         <div id="pair-result" class="alert hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>Aktive Drop-Räume</h2>
+        <table>
+          <thead><tr><th>Raumname</th><th>Unterordner</th><th>Raum-ID</th><th>Eingeladen von</th></tr></thead>
+          <tbody id="rooms-body"><tr><td colspan="4" class="muted">Noch keine Drop-Räume verbunden. Füge den Bot in Adlos zu einer Gruppe hinzu.</td></tr></tbody>
+        </table>
       </div>
 
       <div class="card">
@@ -425,6 +466,12 @@
         server: {
           custom_url: document.getElementById('server-custom-url').value.trim()
         },
+        ai: {
+          provider: document.getElementById('ai-provider').value.trim(),
+          api_key: document.getElementById('ai-key').value.trim(),
+          model: document.getElementById('ai-model').value.trim(),
+          base_url: document.getElementById('ai-base-url').value.trim()
+        },
         routing: {
           documents_target: document.getElementById('rt-docs').value,
           text_target: document.getElementById('rt-text').value,
@@ -471,6 +518,14 @@
 
       document.getElementById('server-custom-url').value = (cfg.server && cfg.server.custom_url) || '';
 
+      if (cfg.ai) {
+        document.getElementById('ai-provider').value = cfg.ai.provider || '';
+        document.getElementById('ai-model').value = cfg.ai.model || '';
+        document.getElementById('ai-base-url').value = cfg.ai.base_url || '';
+        document.getElementById('ai-key').value = '';
+        document.getElementById('ai-key-hint').textContent = cfg.ai.has_api_key ? '(gespeichert – leer lassen zum Beibehalten)' : '';
+      }
+
       document.getElementById('en-folder').checked = cfg.targets.folder.enabled;
       document.getElementById('folder-path').value = cfg.targets.folder.path || '';
       document.getElementById('folder-month').checked = cfg.targets.folder.organize_by_month;
@@ -509,10 +564,21 @@
       const res = await fetch('/api/status');
       const st = await res.json();
       document.getElementById('bot-title').textContent = st.bot_name || 'Adlos Drop';
+      const aiLabel = st.ai_active ? `KI: ${st.ai_provider}` : 'KI: inaktiv';
       document.getElementById('header-meta').textContent =
-        `Relay: ${st.relay_url} · Gekoppelte Geräte: ${st.peer_count} · Uptime: ${st.uptime}`;
+        `Relay: ${st.relay_url} · Drop-Räume: ${st.room_count || 0} · ${aiLabel} · Uptime: ${st.uptime}`;
       document.getElementById('pair-meta').textContent =
-        `Bot-ID: ${st.bot_id} · Pairing aktiv: ${st.pairing_active ? 'Ja' : 'Nein (für neue Geräte: adlos-drop pair)'}`;
+        `Bot-ID: ${st.bot_id} · Aktive Räume: ${st.room_count || 0} · Gekoppelte Geräte: ${st.peer_count}`;
+
+      const roomsBody = document.getElementById('rooms-body');
+      const rooms = st.rooms || [];
+      if (rooms.length === 0) {
+        roomsBody.innerHTML = '<tr><td colspan="4" class="muted">Noch keine Drop-Räume verbunden. Füge den Bot in Adlos zu einer Gruppe hinzu.</td></tr>';
+      } else {
+        roomsBody.innerHTML = rooms.map(r =>
+          `<tr><td>${escapeHtml(r.room_name || '')}</td><td><code>${escapeHtml(r.folder_name || '')}</code></td><td><code>${escapeHtml(r.room_id || '')}</code></td><td>${escapeHtml(r.invited_by || '–')}</td></tr>`
+        ).join('');
+      }
 
       const active = st.active_targets || [];
       const container = document.getElementById('upload-targets');

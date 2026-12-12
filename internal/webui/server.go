@@ -23,6 +23,15 @@ var uiHTML []byte
 
 const maxUploadMemory = 64 << 20 // 64 MiB
 
+// RoomSummary is the secret-free summary of a registered Drop room exposed by /api/status.
+type RoomSummary struct {
+	RoomID     string    `json:"room_id"`
+	RoomName   string    `json:"room_name"`
+	FolderName string    `json:"folder_name"`
+	InvitedBy  string    `json:"invited_by,omitempty"`
+	JoinedAt   time.Time `json:"joined_at"`
+}
+
 // StatusSnapshot is the read-only data displayed on the local status/QR page.
 type StatusSnapshot struct {
 	BotName       string             `json:"bot_name"`
@@ -30,6 +39,10 @@ type StatusSnapshot struct {
 	RelayURL      string             `json:"relay_url"`
 	PairingActive bool               `json:"pairing_active"`
 	PeerCount     int                `json:"peer_count"`
+	RoomCount     int                `json:"room_count"`
+	Rooms         []RoomSummary      `json:"rooms,omitempty"`
+	AIActive      bool               `json:"ai_active"`
+	AIProvider    string             `json:"ai_provider,omitempty"`
 	ActiveTargets []string           `json:"active_targets"`
 	RecentDrops   []state.DropRecord `json:"recent_drops"`
 	Uptime        string             `json:"uptime"`
@@ -144,8 +157,17 @@ func (s *Server) handleEnablePairing(w http.ResponseWriter, r *http.Request) {
 // Secrets and the built-in default relay URL are never returned to the browser.
 type configDTO struct {
 	Server  serverDTO  `json:"server"`
+	AI      aiDTO      `json:"ai"`
 	Routing routingDTO `json:"routing"`
 	Targets targetsDTO `json:"targets"`
+}
+
+type aiDTO struct {
+	Provider  string `json:"provider"`
+	APIKey    string `json:"api_key,omitempty"`
+	HasAPIKey bool   `json:"has_api_key"`
+	Model     string `json:"model"`
+	BaseURL   string `json:"base_url"`
 }
 
 type serverDTO struct {
@@ -213,6 +235,12 @@ func toConfigDTO(cfg *config.Config) configDTO {
 			CustomURL: customURL,
 			UsingDef:  usingDef,
 		},
+		AI: aiDTO{
+			Provider:  cfg.AI.Provider,
+			HasAPIKey: strings.TrimSpace(cfg.AI.APIKey) != "",
+			Model:     cfg.AI.Model,
+			BaseURL:   cfg.AI.BaseURL,
+		},
 		Routing: routingDTO{
 			DocumentsTarget: cfg.Routing.DocumentsTarget,
 			TextTarget:      cfg.Routing.TextTarget,
@@ -259,6 +287,14 @@ func mergeConfigDTO(base *config.Config, in configDTO) *config.Config {
 		cp.Server.URL = ""
 	} else {
 		cp.Server.URL = strings.TrimRight(strings.TrimSpace(in.Server.CustomURL), "/")
+	}
+	if in.AI.Provider != "" || in.AI.Model != "" || in.AI.BaseURL != "" || strings.TrimSpace(in.AI.APIKey) != "" {
+		cp.AI.Provider = strings.ToLower(strings.TrimSpace(in.AI.Provider))
+		cp.AI.Model = strings.TrimSpace(in.AI.Model)
+		cp.AI.BaseURL = strings.TrimRight(strings.TrimSpace(in.AI.BaseURL), "/")
+		if strings.TrimSpace(in.AI.APIKey) != "" {
+			cp.AI.APIKey = strings.TrimSpace(in.AI.APIKey)
+		}
 	}
 	cp.Routing.DocumentsTarget = strings.TrimSpace(in.Routing.DocumentsTarget)
 	cp.Routing.TextTarget = strings.TrimSpace(in.Routing.TextTarget)

@@ -171,6 +171,71 @@ func (n *NextcloudBackend) Handle(ctx context.Context, item DropItem) (Result, e
 	}, nil
 }
 
+// baseFolderSegments parses the configured Nextcloud root folder into safe WebDAV segments.
+func (n *NextcloudBackend) baseFolderSegments() []string {
+	var segs []string
+	for _, seg := range strings.Split(strings.ReplaceAll(n.cfg.Folder, `\`, "/"), "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		segs = append(segs, SafeSubpathSegment(seg))
+	}
+	return segs
+}
+
+// EnsureSubfolder creates <configured_folder>/<subfolder> in Nextcloud via WebDAV MKCOL.
+func (n *NextcloudBackend) EnsureSubfolder(ctx context.Context, subfolder string) error {
+	if !n.cfg.Enabled {
+		return nil
+	}
+	segs := n.baseFolderSegments()
+	if sf := strings.TrimSpace(subfolder); sf != "" {
+		segs = append(segs, SafeSubpathSegment(sf))
+	}
+	if len(segs) == 0 {
+		return nil
+	}
+	return n.ensureFolders(ctx, segs)
+}
+
+// UploadExact uploads data to <configured_folder>/<subfolder>/<filename> via WebDAV PUT,
+// preserving the exact filename (used by multi-room AI naming, data.json, and /ai exports).
+func (n *NextcloudBackend) UploadExact(ctx context.Context, subfolder, filename string, data []byte) (string, error) {
+	if !n.cfg.Enabled {
+		return "", errors.New("nextcloud backend ist deaktiviert")
+	}
+	segs := n.baseFolderSegments()
+	if sf := strings.TrimSpace(subfolder); sf != "" {
+		segs = append(segs, SafeSubpathSegment(sf))
+	}
+	if err := n.ensureFolders(ctx, segs); err != nil {
+		return "", err
+	}
+	safeName := SafeFilename(filename)
+	allSegs := append(append([]string{}, segs...), safeName)
+	uploadURL := n.davPathURL(allSegs)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(n.cfg.Username, n.cfg.AppPassword)
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	resp, err := n.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("nextcloud Upload fehlgeschlagen: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", fmt.Errorf("nextcloud Upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return path.Join(allSegs...), nil
+}
+
 func (n *NextcloudBackend) ensureFolders(ctx context.Context, segments []string) error {
 	for i := range segments {
 		partial := segments[:i+1]

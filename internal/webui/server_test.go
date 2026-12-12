@@ -25,7 +25,7 @@ type fakeController struct {
 }
 
 func (f *fakeController) QRPayload() protocol.QRPayload {
-	return protocol.NewQRPayload("drop_test", "Adlos Drop", f.cfg.EffectiveRelayURL())
+	return protocol.NewQRPayload("drop_test", "Adlos Drop", f.cfg.EffectiveRelayURL(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 }
 
 func (f *fakeController) StatusSnapshot() StatusSnapshot {
@@ -68,6 +68,8 @@ func (f *fakeController) EnablePairing(_ time.Duration) {}
 
 func TestWebUIConfigSecretMaskingAndUpload(t *testing.T) {
 	cfg := config.Default()
+	cfg.AI.Provider = "openai"
+	cfg.AI.APIKey = "sk-super-secret-ai-key"
 	cfg.Targets.Nextcloud.Enabled = true
 	cfg.Targets.Nextcloud.URL = "https://cloud.example.com"
 	cfg.Targets.Nextcloud.Username = "alice"
@@ -90,6 +92,12 @@ func TestWebUIConfigSecretMaskingAndUpload(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if strings.Contains(rec.Body.String(), "super-secret-password") {
 		t.Fatalf("GET /api/config leaked app_password!")
+	}
+	if strings.Contains(rec.Body.String(), "sk-super-secret-ai-key") {
+		t.Fatalf("GET /api/config leaked ai.api_key!")
+	}
+	if !strings.Contains(rec.Body.String(), `"has_api_key":true`) {
+		t.Fatalf("GET /api/config missing has_api_key flag: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "pb.adlos.de") {
 		t.Fatalf("GET /api/config leaked default relay URL!")

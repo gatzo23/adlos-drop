@@ -56,8 +56,14 @@ const (
 	// DefaultBotName is the default display name shown in Adlos Messenger.
 	DefaultBotName = "Adlos Drop"
 
-	// ActionAdlosContact is the QR action identifier for pairing a contact.
+	// ActionAdlosContact is the legacy QR action identifier for pairing a 1:1 contact.
 	ActionAdlosContact = "adlos_contact"
+
+	// ActionAdlosBot is the QR action identifier for onboarding a bot (group_only).
+	ActionAdlosBot = "adlos_bot"
+
+	// ActionAdlosGroup is the action identifier inside a decrypted group_invite payload.
+	ActionAdlosGroup = "adlos_group"
 
 	// RoomIDLength is the truncated SHA-256 hex length for Adlos room IDs.
 	RoomIDLength = 15
@@ -66,28 +72,68 @@ const (
 	RoomKeySize = 32
 )
 
-// QRPayload is the JSON payload encoded into the Adlos pairing QR code.
+// QRPayload is the JSON payload encoded into the Adlos bot onboarding QR code.
 type QRPayload struct {
-	Action string `json:"action"`
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Server string `json:"server"`
+	Action        string `json:"action"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	HomeServer    string `json:"home_server"`
+	EncryptionKey string `json:"encryption_key"`
+	GroupOnly     bool   `json:"group_only"`
 }
 
-// NewQRPayload constructs a valid Adlos contact QR payload.
-func NewQRPayload(botID, name, server string) QRPayload {
+// NewQRPayload constructs a valid Adlos group-only bot QR payload.
+func NewQRPayload(botID, name, homeServer, encryptionKey string) QRPayload {
 	if strings.TrimSpace(name) == "" {
 		name = DefaultBotName
 	}
-	if strings.TrimSpace(server) == "" {
-		server = DefaultRelayURL
+	if strings.TrimSpace(homeServer) == "" {
+		homeServer = DefaultRelayURL
 	}
 	return QRPayload{
-		Action: ActionAdlosContact,
-		ID:     botID,
-		Name:   name,
-		Server: strings.TrimRight(server, "/"),
+		Action:        ActionAdlosBot,
+		ID:            strings.TrimSpace(botID),
+		Name:          strings.TrimSpace(name),
+		HomeServer:    strings.TrimRight(strings.TrimSpace(homeServer), "/"),
+		EncryptionKey: strings.TrimSpace(encryptionKey),
+		GroupOnly:     true,
 	}
+}
+
+// GroupInvitePayload represents the decrypted JSON body of an Adlos group_invite message.
+type GroupInvitePayload struct {
+	Action     string `json:"action"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	GroupKey   string `json:"group_key"`
+	HomeServer string `json:"home_server"`
+	InvitedBy  string `json:"invited_by"`
+}
+
+// ParseGroupInvite parses and validates a decrypted group_invite JSON payload.
+func ParseGroupInvite(raw string) (*GroupInvitePayload, error) {
+	var inv GroupInvitePayload
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &inv); err != nil {
+		return nil, fmt.Errorf("parse group invite json: %w", err)
+	}
+	if inv.Action != ActionAdlosGroup {
+		return nil, fmt.Errorf("unexpected group invite action: %q", inv.Action)
+	}
+	inv.ID = strings.TrimSpace(inv.ID)
+	if inv.ID == "" {
+		return nil, errors.New("group invite missing id")
+	}
+	inv.Name = strings.TrimSpace(inv.Name)
+	inv.GroupKey = strings.TrimSpace(inv.GroupKey)
+	if inv.GroupKey == "" {
+		return nil, errors.New("group invite missing group_key")
+	}
+	if _, err := DecodeRoomKey(inv.GroupKey); err != nil {
+		return nil, fmt.Errorf("invalid group_key: %w", err)
+	}
+	inv.HomeServer = strings.TrimRight(strings.TrimSpace(inv.HomeServer), "/")
+	inv.InvitedBy = strings.TrimSpace(inv.InvitedBy)
+	return &inv, nil
 }
 
 // MarshalJSONString returns the compact JSON string for QR encoding.
@@ -135,7 +181,16 @@ func GenerateBotID() (string, error) {
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
 		return "", fmt.Errorf("generate bot id: %w", err)
 	}
-	return "drop_" + hex.EncodeToString(b), nil
+	return "adlos_drop_" + hex.EncodeToString(b), nil
+}
+
+// GenerateRoomKey generates a cryptographically random 32-byte key encoded as Base64Url.
+func GenerateRoomKey() (string, error) {
+	b := make([]byte, RoomKeySize)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return "", fmt.Errorf("generate room key: %w", err)
+	}
+	return EncodeRoomKey(b)
 }
 
 // DeriveRoomID derives the canonical 15-character lowercase hex Adlos room ID

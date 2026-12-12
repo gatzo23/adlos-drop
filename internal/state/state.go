@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 )
 
 const (
-	maxRecentDrops   = 20
-	maxTrackedSentID = 500
+	maxRecentDrops        = 20
+	maxTrackedSentID      = 500
+	maxTrackedProcessedID = 5000
 )
 
 // Peer represents a paired Adlos Messenger contact and its shared room key.
@@ -36,28 +38,41 @@ type DropRecord struct {
 }
 
 type persistedState struct {
-	BotID       string           `json:"bot_id"`
-	Peers       map[string]*Peer `json:"peers"`
-	RecentDrops []DropRecord     `json:"recent_drops,omitempty"`
+	BotID         string           `json:"bot_id"`
+	EncryptionKey string           `json:"encryption_key,omitempty"`
+	Peers         map[string]*Peer `json:"peers"`
+	RecentDrops   []DropRecord     `json:"recent_drops,omitempty"`
+	ProcessedIDs  []string         `json:"processed_ids,omitempty"`
 }
 
-// Store manages thread-safe persistence of bot identity, paired peers, and recent drops.
+// Store manages thread-safe persistence of bot identity, paired peers, processed message IDs,
+// recent drops, and dynamic group rooms (persisted in rooms.json alongside state.json).
 type Store struct {
-	mu          sync.RWMutex
-	path        string
-	data        persistedState
-	sentIDs     map[string]struct{}
-	sentIDOrder []string
+	mu           sync.RWMutex
+	path         string
+	data         persistedState
+	rooms        *RoomStore
+	sentIDs      map[string]struct{}
+	sentIDOrder  []string
+	processedSet map[string]struct{}
 }
 
-// Open loads an existing state file or initializes a new one with a fresh BotID.
+// Open loads an existing state file or initializes a new one with a fresh BotID and EncryptionKey.
 func Open(path string) (*Store, error) {
+	roomsPath := filepath.Join(filepath.Dir(path), "rooms.json")
+	roomStore, err := OpenRoomStore(roomsPath)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &Store{
 		path: path,
 		data: persistedState{
 			Peers: make(map[string]*Peer),
 		},
-		sentIDs: make(map[string]struct{}),
+		rooms:        roomStore,
+		sentIDs:      make(map[string]struct{}),
+		processedSet: make(map[string]struct{}),
 	}
 
 	raw, err := os.ReadFile(path)
@@ -69,7 +84,12 @@ func Open(path string) (*Store, error) {
 		if genErr != nil {
 			return nil, genErr
 		}
+		encKey, keyErr := protocol.GenerateRoomKey()
+		if keyErr != nil {
+			return nil, keyErr
+		}
 		s.data.BotID = botID
+		s.data.EncryptionKey = encKey
 		if saveErr := s.saveLocked(); saveErr != nil {
 			return nil, saveErr
 		}
@@ -82,12 +102,30 @@ func Open(path string) (*Store, error) {
 	if s.data.Peers == nil {
 		s.data.Peers = make(map[string]*Peer)
 	}
-	if s.data.BotID == "" {
+	for _, id := range s.data.ProcessedIDs {
+		if id != "" {
+			s.processedSet[id] = struct{}{}
+		}
+	}
+
+	dirty := false
+	if strings.TrimSpace(s.data.BotID) == "" {
 		botID, genErr := protocol.GenerateBotID()
 		if genErr != nil {
 			return nil, genErr
 		}
 		s.data.BotID = botID
+		dirty = true
+	}
+	if strings.TrimSpace(s.data.EncryptionKey) == "" {
+		encKey, keyErr := protocol.GenerateRoomKey()
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		s.data.EncryptionKey = encKey
+		dirty = true
+	}
+	if dirty {
 		if saveErr := s.saveLocked(); saveErr != nil {
 			return nil, saveErr
 		}
@@ -95,11 +133,84 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// Rooms returns the RoomStore managing dynamic multi-room persistence (rooms.json).
+func (s *Store) Rooms() *RoomStore {
+	return s.rooms
+}
+
 // BotID returns the stable bot contact identifier.
 func (s *Store) BotID() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.data.BotID
+}
+
+// EncryptionKey returns the stable 32-byte Base64Url bot encryption key.
+func (s *Store) EncryptionKey() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.EncryptionKey
+}
+
+// EnsureIdentity applies explicit config overrides for botID and/or encryptionKey if non-empty
+// and persists them so identity stays consistent across restarts.
+func (s *Store) EnsureIdentity(botID, encryptionKey string) error {
+	botID = strings.TrimSpace(botID)
+	encryptionKey = strings.TrimSpace(encryptionKey)
+	if botID == "" && encryptionKey == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dirty := false
+	if botID != "" && s.data.BotID != botID {
+		s.data.BotID = botID
+		dirty = true
+	}
+	if encryptionKey != "" && s.data.EncryptionKey != encryptionKey {
+		if _, err := protocol.DecodeRoomKey(encryptionKey); err != nil {
+			return fmt.Errorf("invalid encryption key: %w", err)
+		}
+		s.data.EncryptionKey = encryptionKey
+		dirty = true
+	}
+	if !dirty {
+		return nil
+	}
+	return s.saveLocked()
+}
+
+// CandidateInviteKeys returns all decoded 32-byte keys that may be used to decrypt
+// an incoming group_invite (bot's encryption_key first, then all stored handshake/peer room keys).
+func (s *Store) CandidateInviteKeys() [][]byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	seen := make(map[string]struct{})
+	var keys [][]byte
+	addKey := func(encoded string) {
+		encoded = strings.TrimSpace(encoded)
+		if encoded == "" {
+			return
+		}
+		if _, exists := seen[encoded]; exists {
+			return
+		}
+		k, err := protocol.DecodeRoomKey(encoded)
+		if err != nil {
+			return
+		}
+		seen[encoded] = struct{}{}
+		keys = append(keys, k)
+	}
+
+	addKey(s.data.EncryptionKey)
+	for _, p := range s.data.Peers {
+		if p != nil {
+			addKey(p.RoomKey)
+		}
+	}
+	return keys
 }
 
 // PeerCount returns the number of paired peers.
@@ -233,6 +344,38 @@ func (s *Store) IsSent(recordID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	_, ok := s.sentIDs[recordID]
+	return ok
+}
+
+// MarkProcessed records a PocketBase message ID persistently so group messages and invites
+// are never processed twice even across daemon restarts.
+func (s *Store) MarkProcessed(recordID string) error {
+	recordID = strings.TrimSpace(recordID)
+	if recordID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.processedSet[recordID]; exists {
+		return nil
+	}
+	s.processedSet[recordID] = struct{}{}
+	s.data.ProcessedIDs = append(s.data.ProcessedIDs, recordID)
+	if len(s.data.ProcessedIDs) > maxTrackedProcessedID {
+		evictCount := len(s.data.ProcessedIDs) - maxTrackedProcessedID
+		for _, old := range s.data.ProcessedIDs[:evictCount] {
+			delete(s.processedSet, old)
+		}
+		s.data.ProcessedIDs = append([]string(nil), s.data.ProcessedIDs[evictCount:]...)
+	}
+	return s.saveLocked()
+}
+
+// IsProcessed returns true if the PocketBase record ID has already been processed.
+func (s *Store) IsProcessed(recordID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.processedSet[recordID]
 	return ok
 }
 

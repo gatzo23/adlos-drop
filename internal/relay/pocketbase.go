@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -134,6 +135,16 @@ func (c *Client) ListHandshakes(ctx context.Context) ([]Record, error) {
 	return c.ListMessages(ctx, `type='handshake'`, "created", 50)
 }
 
+// ListGroupInvites fetches recent group_invite records from the relay (returned in chronological order).
+func (c *Client) ListGroupInvites(ctx context.Context) ([]Record, error) {
+	items, err := c.ListMessages(ctx, `type='group_invite'`, "-created", 100)
+	if err != nil {
+		return nil, err
+	}
+	reverseRecords(items)
+	return items, nil
+}
+
 // ListRoomMessages fetches messages for the given room IDs.
 func (c *Client) ListRoomMessages(ctx context.Context, roomIDs []string) ([]Record, error) {
 	if len(roomIDs) == 0 {
@@ -146,6 +157,31 @@ func (c *Client) ListRoomMessages(ctx context.Context, roomIDs []string) ([]Reco
 	}
 	filter := "(" + strings.Join(parts, " || ") + ")"
 	return c.ListMessages(ctx, filter, "created", 100)
+}
+
+// ListRoomMessagesNewest fetches the most recent messages for a single room (sorted newest-first
+// on PocketBase, then reversed into chronological order so long-lived group rooms never stall).
+func (c *Client) ListRoomMessagesNewest(ctx context.Context, roomID string, perPage int) ([]Record, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return nil, nil
+	}
+	if perPage <= 0 {
+		perPage = 100
+	}
+	escaped := strings.ReplaceAll(roomID, `'`, `\'`)
+	items, err := c.ListMessages(ctx, fmt.Sprintf("room='%s'", escaped), "-created", perPage)
+	if err != nil {
+		return nil, err
+	}
+	reverseRecords(items)
+	return items, nil
+}
+
+func reverseRecords(items []Record) {
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
 }
 
 // CreateMessage posts a new message record to the PocketBase relay.
@@ -173,6 +209,57 @@ func (c *Client) CreateMessage(ctx context.Context, msg CreateMessageRequest) (*
 	var rec Record
 	if err := json.NewDecoder(resp.Body).Decode(&rec); err != nil {
 		return nil, fmt.Errorf("decode created message: %w", err)
+	}
+	return &rec, nil
+}
+
+// CreateFileMessage posts a multipart message record with an attached (encrypted) file to PocketBase.
+func (c *Client) CreateFileMessage(ctx context.Context, room, sender, msgType, text, filename string, fileData []byte) (*Record, error) {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+
+	fields := map[string]string{
+		"room":   room,
+		"sender": sender,
+		"type":   msgType,
+		"text":   text,
+	}
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			return nil, fmt.Errorf("write multipart field %s: %w", k, err)
+		}
+	}
+
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, fmt.Errorf("create multipart file field: %w", err)
+	}
+	if _, err := fw.Write(fileData); err != nil {
+		return nil, fmt.Errorf("write multipart file bytes: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("close multipart body: %w", err)
+	}
+
+	endpoint := c.baseURL + "/api/collections/messages/records"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("create file message: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("create file message HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	var rec Record
+	if err := json.NewDecoder(resp.Body).Decode(&rec); err != nil {
+		return nil, fmt.Errorf("decode created file message: %w", err)
 	}
 	return &rec, nil
 }

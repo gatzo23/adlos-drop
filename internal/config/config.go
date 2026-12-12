@@ -18,6 +18,7 @@ type Config struct {
 	StatePath string                `yaml:"state_path,omitempty"`
 	WebUI     WebUIConfig           `yaml:"web_ui"`
 	Security  SecurityConfig        `yaml:"security"`
+	AI        AIConfig              `yaml:"ai,omitempty"`
 	Routing   RoutingConfig         `yaml:"routing"`
 	Targets   TargetsConfig         `yaml:"targets"`
 	Users     map[string]UserConfig `yaml:"users,omitempty"`
@@ -25,9 +26,20 @@ type Config struct {
 
 // ServerConfig configures the Adlos PocketBase relay connection.
 type ServerConfig struct {
-	URL          string `yaml:"url,omitempty"`
-	BotName      string `yaml:"bot_name"`
-	PollInterval string `yaml:"poll_interval"`
+	URL           string `yaml:"url,omitempty"`
+	BotID         string `yaml:"bot_id,omitempty"`
+	BotName       string `yaml:"bot_name"`
+	EncryptionKey string `yaml:"encryption_key,omitempty"`
+	PollInterval  string `yaml:"poll_interval"`
+}
+
+// AIConfig configures direct AI provider integration for document scanning, /add, and /ai.
+type AIConfig struct {
+	Provider string `yaml:"provider,omitempty"` // openai | gemini | anthropic
+	APIKey   string `yaml:"api_key,omitempty"`
+	Model    string `yaml:"model,omitempty"`
+	BaseURL  string `yaml:"base_url,omitempty"`
+	Timeout  string `yaml:"timeout,omitempty"`
 }
 
 // EffectiveRelayURL returns the custom relay URL if configured, otherwise the built-in default relay.
@@ -36,6 +48,34 @@ func (c *Config) EffectiveRelayURL() string {
 		return strings.TrimRight(strings.TrimSpace(protocol.DefaultRelayURL), "/")
 	}
 	return strings.TrimRight(strings.TrimSpace(c.Server.URL), "/")
+}
+
+// BaseStoragePath returns the configured local base directory under which
+// all dynamic multi-room subfolders are created.
+func (c *Config) BaseStoragePath() string {
+	p := strings.TrimSpace(c.Targets.Folder.Path)
+	if p == "" {
+		return "./drops"
+	}
+	return p
+}
+
+// RoomsPath returns the path to the persistent rooms.json file inside the state directory.
+func (c *Config) RoomsPath() string {
+	sp := strings.TrimSpace(c.StatePath)
+	if sp == "" {
+		sp = DefaultStatePath()
+	}
+	return filepath.Join(filepath.Dir(sp), "rooms.json")
+}
+
+// AITimeout returns the parsed AI HTTP timeout (default 120s).
+func (c *Config) AITimeout() time.Duration {
+	d, err := time.ParseDuration(strings.TrimSpace(c.AI.Timeout))
+	if err != nil || d <= 0 {
+		return 120 * time.Second
+	}
+	return d
 }
 
 // WebUIConfig configures the optional local HTTP status and QR pairing page.
@@ -172,6 +212,9 @@ func Default() *Config {
 		Security: SecurityConfig{
 			AllowInitialPairing: true,
 		},
+		AI: AIConfig{
+			Timeout: "120s",
+		},
 		Routing: RoutingConfig{
 			DocumentsTarget: "paperless",
 			TextTarget:      "obsidian",
@@ -244,6 +287,33 @@ func (c *Config) applyDefaults(configDir string) {
 	if strings.TrimSpace(c.Server.PollInterval) == "" {
 		c.Server.PollInterval = "3s"
 	}
+	if strings.TrimSpace(c.Server.BotID) == "" {
+		if v := strings.TrimSpace(os.Getenv("ADLOS_BOT_ID")); v != "" {
+			c.Server.BotID = v
+		}
+	}
+	if strings.TrimSpace(c.Server.EncryptionKey) == "" {
+		if v := strings.TrimSpace(os.Getenv("ADLOS_ENCRYPTION_KEY")); v != "" {
+			c.Server.EncryptionKey = v
+		}
+	}
+	if strings.TrimSpace(c.AI.Provider) == "" {
+		c.AI.Provider = strings.TrimSpace(os.Getenv("AI_PROVIDER"))
+	}
+	if strings.TrimSpace(c.AI.APIKey) == "" {
+		c.AI.APIKey = strings.TrimSpace(os.Getenv("AI_API_KEY"))
+	}
+	if strings.TrimSpace(c.AI.Model) == "" {
+		c.AI.Model = strings.TrimSpace(os.Getenv("AI_MODEL"))
+	}
+	if strings.TrimSpace(c.AI.BaseURL) == "" {
+		c.AI.BaseURL = strings.TrimSpace(os.Getenv("AI_BASE_URL"))
+	}
+	if strings.TrimSpace(c.AI.Timeout) == "" {
+		c.AI.Timeout = "120s"
+	}
+	c.AI.Provider = strings.ToLower(strings.TrimSpace(c.AI.Provider))
+	c.AI.BaseURL = strings.TrimRight(strings.TrimSpace(c.AI.BaseURL), "/")
 	if strings.TrimSpace(c.StatePath) == "" {
 		if configDir != "" && configDir != "." {
 			c.StatePath = filepath.Join(configDir, "state.json")
@@ -311,6 +381,16 @@ func (c *Config) PollDuration() time.Duration {
 func (c *Config) Validate() error {
 	if _, err := time.ParseDuration(c.Server.PollInterval); err != nil {
 		return fmt.Errorf("invalid server.poll_interval %q: %w", c.Server.PollInterval, err)
+	}
+	if strings.TrimSpace(c.Server.EncryptionKey) != "" {
+		if _, err := protocol.DecodeRoomKey(c.Server.EncryptionKey); err != nil {
+			return fmt.Errorf("invalid server.encryption_key: %w", err)
+		}
+	}
+	if strings.TrimSpace(c.AI.Timeout) != "" {
+		if _, err := time.ParseDuration(c.AI.Timeout); err != nil {
+			return fmt.Errorf("invalid ai.timeout %q: %w", c.AI.Timeout, err)
+		}
 	}
 	if !c.Targets.Paperless.Enabled && !c.Targets.Nextcloud.Enabled && !c.Targets.Folder.Enabled && !c.Targets.Obsidian.Enabled {
 		return errors.New("mindestens ein Ziel-Backend (paperless, nextcloud, folder oder obsidian) muss aktiviert sein")
@@ -443,6 +523,15 @@ security:
   # allowed_senders:
   #   - "alice"
   #   - "bob"
+
+# Direkte KI-API-Anbindung für Dokument-Benennung, /add und /ai
+# Alternativ direkt über Umgebungsvariablen: AI_PROVIDER, AI_API_KEY, AI_MODEL, AI_BASE_URL
+ai:
+  provider: "${AI_PROVIDER}"   # openai | gemini | anthropic
+  api_key: "${AI_API_KEY}"
+  model: "${AI_MODEL}"         # z. B. gpt-4o-mini, gemini-3.5-flash-lite, claude-sonnet-4-20250514
+  base_url: "${AI_BASE_URL}"   # optional: z. B. OpenRouter, Ollama, Azure, vLLM
+  timeout: "120s"
 
 # Automatisches Smart-Routing (explizite Präfixe wie #paperless, #nextcloud, #obsidian, #folder/#lokal haben immer Vorrang)
 routing:

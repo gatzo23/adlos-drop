@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gatzo23/adlos-drop/internal/ai"
 	"github.com/gatzo23/adlos-drop/internal/config"
 	"github.com/gatzo23/adlos-drop/internal/protocol"
 	"github.com/gatzo23/adlos-drop/internal/relay"
+	"github.com/gatzo23/adlos-drop/internal/room"
 	"github.com/gatzo23/adlos-drop/internal/router"
 	"github.com/gatzo23/adlos-drop/internal/state"
 	"github.com/gatzo23/adlos-drop/internal/target"
@@ -27,20 +29,28 @@ type RelayAPI interface {
 	BaseURL() string
 	HealthCheck(ctx context.Context) error
 	ListHandshakes(ctx context.Context) ([]relay.Record, error)
+	ListGroupInvites(ctx context.Context) ([]relay.Record, error)
 	ListRoomMessages(ctx context.Context, roomIDs []string) ([]relay.Record, error)
+	ListRoomMessagesNewest(ctx context.Context, roomID string, perPage int) ([]relay.Record, error)
 	CreateMessage(ctx context.Context, msg relay.CreateMessageRequest) (*relay.Record, error)
+	CreateFileMessage(ctx context.Context, room, sender, msgType, text, filename string, fileData []byte) (*relay.Record, error)
 	DownloadFile(ctx context.Context, recordID, filename string) ([]byte, error)
 	DeleteMessage(ctx context.Context, recordID string) error
 }
 
-// Daemon orchestrates Adlos pairing, polling, decryption, routing, and backend delivery.
+// Daemon orchestrates Adlos onboarding, dynamic multi-room management, AI document/command
+// processing, polling, decryption, routing, and backend delivery.
 type Daemon struct {
 	mu           sync.RWMutex
 	cfg          *config.Config
 	store        *state.Store
 	relay        RelayAPI
+	extraRelays  map[string]RelayAPI
 	router       *router.Router
 	backends     map[string]target.Backend
+	aiProvider   ai.Provider
+	roomProc     *room.Processor
+	roomLocks    sync.Map // roomID -> *sync.Mutex
 	logger       *log.Logger
 	startedAt    time.Time
 	pairingUntil time.Time
@@ -55,6 +65,15 @@ func buildBackends(cfg *config.Config) map[string]target.Backend {
 	}
 }
 
+func remoteSyncFromBackends(backends map[string]target.Backend) room.RemoteSync {
+	if b, ok := backends["nextcloud"]; ok && b != nil && b.Enabled() {
+		if rs, ok := b.(room.RemoteSync); ok {
+			return rs
+		}
+	}
+	return nil
+}
+
 // New constructs a Daemon with all configured target backends.
 func New(cfg *config.Config, store *state.Store, relayClient RelayAPI, logger *log.Logger) *Daemon {
 	return NewWithBackends(cfg, store, relayClient, buildBackends(cfg), logger)
@@ -65,19 +84,43 @@ func NewWithBackends(cfg *config.Config, store *state.Store, relayClient RelayAP
 	if logger == nil {
 		logger = log.Default()
 	}
+	if store != nil {
+		if err := store.EnsureIdentity(cfg.Server.BotID, cfg.Server.EncryptionKey); err != nil {
+			logger.Printf("Warnung: Bot-Identität aus Konfiguration konnte nicht übernommen werden: %v", err)
+		}
+	}
+	provider, err := ai.NewProvider(cfg.AI)
+	if err != nil {
+		logger.Printf("Warnung: KI-Provider nicht aktiv: %v", err)
+	}
 	enabled := make(map[string]bool, len(backends))
 	for name, b := range backends {
 		enabled[name] = b != nil && b.Enabled()
 	}
+	proc := room.NewProcessor(provider, logger)
+	proc.SetRemoteSync(remoteSyncFromBackends(backends))
 	return &Daemon{
-		cfg:       cfg,
-		store:     store,
-		relay:     relayClient,
-		router:    router.New(cfg.Routing, enabled),
-		backends:  backends,
-		logger:    logger,
-		startedAt: time.Now(),
+		cfg:         cfg,
+		store:       store,
+		relay:       relayClient,
+		extraRelays: make(map[string]RelayAPI),
+		router:      router.New(cfg.Routing, enabled),
+		backends:    backends,
+		aiProvider:  provider,
+		roomProc:    proc,
+		logger:      logger,
+		startedAt:   time.Now(),
 	}
+}
+
+// SetAIProvider overrides the active AI provider (useful for testing or custom integrations).
+func (d *Daemon) SetAIProvider(provider ai.Provider) {
+	d.mu.Lock()
+	d.aiProvider = provider
+	proc := room.NewProcessor(provider, d.logger)
+	proc.SetRemoteSync(remoteSyncFromBackends(d.backends))
+	d.roomProc = proc
+	d.mu.Unlock()
 }
 
 // Config returns a shallow copy of the current configuration.
@@ -97,11 +140,19 @@ func (d *Daemon) ApplyConfig(newCfg *config.Config) {
 	}
 	newRouter := router.New(newCfg.Routing, enabled)
 	newRelayURL := newCfg.EffectiveRelayURL()
+	newProvider, aiErr := ai.NewProvider(newCfg.AI)
+	if aiErr != nil {
+		d.logger.Printf("Warnung: KI-Provider nach Konfigurationsänderung nicht aktiv: %v", aiErr)
+	}
 
 	d.mu.Lock()
 	d.cfg = newCfg
 	d.backends = backends
 	d.router = newRouter
+	d.aiProvider = newProvider
+	proc := room.NewProcessor(newProvider, d.logger)
+	proc.SetRemoteSync(remoteSyncFromBackends(backends))
+	d.roomProc = proc
 	if d.relay != nil && !strings.EqualFold(d.relay.BaseURL(), newRelayURL) {
 		d.relay = relay.NewClient(newRelayURL)
 	}
@@ -202,10 +253,10 @@ func (d *Daemon) DeliverDirect(ctx context.Context, targetNames []string, item t
 	return results, nil
 }
 
-// QRPayload returns the Adlos contact QR payload for this daemon instance.
+// QRPayload returns the Adlos group-only bot onboarding QR payload for this daemon instance.
 func (d *Daemon) QRPayload() protocol.QRPayload {
 	cfg := d.Config()
-	return protocol.NewQRPayload(d.store.BotID(), cfg.Server.BotName, cfg.EffectiveRelayURL())
+	return protocol.NewQRPayload(d.store.BotID(), cfg.Server.BotName, cfg.EffectiveRelayURL(), d.store.EncryptionKey())
 }
 
 // ActiveTargetNames returns the sorted list of enabled target names.
@@ -225,12 +276,34 @@ func (d *Daemon) ActiveTargetNames() []string {
 // StatusSnapshot returns a read-only status snapshot for the optional web UI.
 func (d *Daemon) StatusSnapshot(pairingActive bool) webui.StatusSnapshot {
 	cfg := d.Config()
+	rooms := d.store.Rooms().List()
+	roomSummaries := make([]webui.RoomSummary, 0, len(rooms))
+	for _, r := range rooms {
+		roomSummaries = append(roomSummaries, webui.RoomSummary{
+			RoomID:     r.RoomID,
+			RoomName:   r.RoomName,
+			FolderName: r.FolderName,
+			InvitedBy:  r.InvitedBy,
+			JoinedAt:   r.JoinedAt,
+		})
+	}
+	d.mu.RLock()
+	aiActive := d.aiProvider != nil
+	aiName := ""
+	if d.aiProvider != nil {
+		aiName = d.aiProvider.Name()
+	}
+	d.mu.RUnlock()
 	return webui.StatusSnapshot{
 		BotName:       cfg.Server.BotName,
 		BotID:         d.store.BotID(),
 		RelayURL:      protocol.DisplayRelayURL(cfg.EffectiveRelayURL()),
 		PairingActive: pairingActive,
 		PeerCount:     d.store.PeerCount(),
+		RoomCount:     len(roomSummaries),
+		Rooms:         roomSummaries,
+		AIActive:      aiActive,
+		AIProvider:    aiName,
 		ActiveTargets: d.ActiveTargetNames(),
 		RecentDrops:   d.store.RecentDrops(10),
 		Uptime:        time.Since(d.startedAt).Round(time.Second).String(),
@@ -267,6 +340,9 @@ func (d *Daemon) Run(ctx context.Context, allowPairFlag bool) error {
 	d.logger.Printf("adlos-drop gestartet (Bot-ID: %s, Relay: %s, Ziele: %s)",
 		d.store.BotID(), protocol.DisplayRelayURL(cfg.EffectiveRelayURL()), strings.Join(d.ActiveTargetNames(), ", "))
 
+	// Ensure local and optional remote (Nextcloud) folders exist for all already-registered rooms.
+	d.ensureExistingRoomFolders(ctx)
+
 	for {
 		d.Tick(ctx, allowPairFlag)
 
@@ -299,13 +375,19 @@ func (d *Daemon) IsPairingActive(allowPairFlag bool) bool {
 	return allowPairFlag || time.Now().Before(until) || (cfg.Security.AllowInitialPairing && d.store.PeerCount() == 0)
 }
 
-// Tick executes one polling cycle for handshakes and room messages.
+// Tick executes one polling cycle for handshakes, group invites, active drop rooms, and legacy 1:1 messages.
 func (d *Daemon) Tick(ctx context.Context, allowPairFlag bool) {
 	allowNewPeers := d.IsPairingActive(allowPairFlag)
 	// Always poll handshakes: new unknown peers are only accepted when allowNewPeers is true,
 	// while already-paired (allowlisted) peers may re-pair (key rotation / re-added contact).
 	if _, err := d.PollHandshakes(ctx, allowNewPeers); err != nil {
 		d.logger.Printf("Handshake-Fehler: %s", protocol.RedactRelayError(err))
+	}
+	if _, err := d.PollGroupInvites(ctx); err != nil {
+		d.logger.Printf("Gruppeneinladungs-Fehler: %s", protocol.RedactRelayError(err))
+	}
+	if err := d.PollGroupRooms(ctx); err != nil {
+		d.logger.Printf("Drop-Raum-Abruf fehlgeschlagen: %s", protocol.RedactRelayError(err))
 	}
 	if err := d.PollMessages(ctx); err != nil {
 		d.logger.Printf("Nachrichten-Abruf fehlgeschlagen: %s", protocol.RedactRelayError(err))
@@ -400,10 +482,13 @@ func (d *Daemon) PollMessages(ctx context.Context) error {
 
 	cfg := d.Config()
 	for _, rec := range records {
-		if rec.Type == "handshake" {
+		if rec.Type == "handshake" || rec.Type == "group_invite" {
 			continue
 		}
 		if d.isOwnRecord(cfg, rec) {
+			continue
+		}
+		if _, isGroupRoom := d.store.Rooms().Get(rec.Room); isGroupRoom {
 			continue
 		}
 		peer, ok := d.store.PeerByRoom(rec.Room)

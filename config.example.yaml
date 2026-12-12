@@ -22,6 +22,15 @@ security:
   #   - "alice"
   #   - "bob"
 
+# Direkte KI-API-Anbindung für Dokument-Benennung, /add und /ai
+# Alternativ direkt über Umgebungsvariablen: AI_PROVIDER, AI_API_KEY, AI_MODEL, AI_BASE_URL
+ai:
+  provider: "${AI_PROVIDER}"   # openai | gemini | anthropic
+  api_key: "${AI_API_KEY}"
+  model: "${AI_MODEL}"         # z. B. gpt-4o-mini, gemini-3.5-flash-lite, claude-sonnet-4-20250514
+  base_url: "${AI_BASE_URL}"   # optional: z. B. OpenRouter, Ollama, Azure, vLLM
+  timeout: "120s"
+
 # Automatisches Smart-Routing (explizite Präfixe wie #paperless, #nextcloud, #obsidian, #folder/#lokal haben immer Vorrang)
 routing:
   documents_target: "paperless" # PDFs & Dokument-Fotos (.pdf, .jpg, .png, .heic, ...)

@@ -174,10 +174,10 @@ func runPair(args []string) error {
 		}
 	}
 
-	fmt.Println("Scanne diesen QR-Code im Adlos Messenger (Kontakt hinzufügen):")
+	fmt.Println("Scanne diesen QR-Code im Adlos Messenger (Bot hinzufügen – als Gruppenmitglied verfügbar):")
 	fmt.Println(asciiQR)
-	fmt.Printf("Bot-ID: %s | Relay: %s\n\n", payload.ID, protocol.DisplayRelayURL(payload.Server))
-	fmt.Println("Warte auf Handshake aus dem Adlos Messenger (Abbruch mit Strg+C)...")
+	fmt.Printf("Bot-ID: %s | Relay: %s | group_only: %v\n\n", payload.ID, protocol.DisplayRelayURL(payload.HomeServer), payload.GroupOnly)
+	fmt.Println("Warte auf Handshake oder Gruppeneinladung aus dem Adlos Messenger (Abbruch mit Strg+C)...")
 
 	peer, err := d.Pair(ctx)
 	if err != nil {
@@ -206,12 +206,12 @@ func runDaemon(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pairingActive := *allowPair || (cfg.Security.AllowInitialPairing && store.PeerCount() == 0)
-	if pairingActive {
-		if asciiQR, err := qr.RenderTerminal(d.QRPayload()); err == nil {
-			fmt.Println("Noch kein Gerät gekoppelt (oder --pair aktiv). QR-Code zum Koppeln:")
-			fmt.Println(asciiQR)
-		}
+	payload := d.QRPayload()
+	if asciiQR, err := qr.RenderTerminal(payload); err == nil {
+		fmt.Println("Adlos Drop Bot QR-Code (im Adlos Messenger scannen, um den Bot zu Gruppen hinzuzufügen):")
+		fmt.Println(asciiQR)
+		fmt.Printf("Bot-ID: %s | Relay: %s | Basis-Ordner: %s | Aktive Räume: %d\n\n",
+			payload.ID, protocol.DisplayRelayURL(payload.HomeServer), cfg.BaseStoragePath(), store.Rooms().Count())
 	}
 
 	if *webFlag || cfg.WebUI.Enabled {
